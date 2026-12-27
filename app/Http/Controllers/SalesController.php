@@ -12,7 +12,6 @@ use App\Models\AppSetting;
 use App\Models\ChartOfAccount;
 use App\Models\Customer;
 use App\Models\Item;
-use App\Models\PurchaseReturn;
 use App\Models\SalesInvoice;
 use App\Models\SalesReturn;
 use App\Models\ServiceTicket;
@@ -235,19 +234,13 @@ class SalesController extends Controller
             ->limit(50)
             ->get();
 
-        $purchaseReturns = PurchaseReturn::query()
-            ->with(['supplier', 'purchaseInvoice', 'items'])
-            ->latest()
-            ->limit(50)
-            ->get();
-
         $cashAccounts = ChartOfAccount::query()
             ->where('is_cash_or_bank', true)
             ->where('is_active', true)
             ->orderBy('code')
             ->get();
 
-        return view('sales.returns', compact('invoices', 'rmaTickets', 'voidedInvoices', 'salesReturns', 'purchaseReturns', 'cashAccounts'));
+        return view('sales.returns', compact('invoices', 'rmaTickets', 'voidedInvoices', 'salesReturns', 'cashAccounts'));
     }
 
     public function storeReturn(Request $request, SalesInvoice $invoice, TransactionService $tx): RedirectResponse

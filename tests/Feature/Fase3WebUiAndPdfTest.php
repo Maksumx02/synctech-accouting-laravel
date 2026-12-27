@@ -188,7 +188,7 @@ class Fase3WebUiAndPdfTest extends TestCase
             'default_sell_price' => 75000,
         ])->assertRedirect();
 
-        // Akun & Bank + Penggajian
+        // Kas & Bank + Penggajian
         $this->actingAs($owner)->get(route('finance.accounts'))->assertOk();
         $this->actingAs($owner)->get(route('finance.payroll'))->assertOk();
 

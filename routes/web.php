@@ -85,6 +85,7 @@ Route::middleware('auth')->group(function () {
         Route::get('/', [PurchaseController::class, 'index'])->name('index');
         Route::post('/', [PurchaseController::class, 'store'])->name('store');
         Route::get('/po', [PurchaseController::class, 'purchaseOrders'])->name('po');
+        Route::get('/retur', [PurchaseController::class, 'returns'])->name('returns');
         Route::post('/ap-payment', [PurchaseController::class, 'apPayment'])->name('ap-payment');
         Route::post('/{invoice}/ap-payment', [PurchaseController::class, 'payInvoice'])->name('invoice-ap-payment');
         Route::post('/{invoice}/return', [PurchaseController::class, 'storeReturn'])->name('return');
@@ -115,9 +116,10 @@ Route::middleware('auth')->group(function () {
         Route::post('/opnames/{opname}/approve', [CatalogController::class, 'approveOpname'])->middleware('role:MANAGER,OWNER')->name('opnames.approve');
     });
 
-    // Akun & Bank + Penggajian
-    Route::get('/akun-bank', [FinanceController::class, 'accounts'])->middleware('role:ADMIN_KASIR,SPV,MANAGER,OWNER')->name('finance.accounts');
-    Route::post('/akun-bank/transfer', [FinanceController::class, 'transfer'])->middleware('role:ADMIN_KASIR,SPV,MANAGER,OWNER')->name('finance.transfer');
+    // Kas & Bank + Penggajian
+    Route::redirect('/akun-bank', '/kas-bank');
+    Route::get('/kas-bank', [FinanceController::class, 'accounts'])->middleware('role:ADMIN_KASIR,SPV,MANAGER,OWNER')->name('finance.accounts');
+    Route::post('/kas-bank/transfer', [FinanceController::class, 'transfer'])->middleware('role:ADMIN_KASIR,SPV,MANAGER,OWNER')->name('finance.transfer');
     Route::get('/penggajian', [FinanceController::class, 'payroll'])->middleware('role:ADMIN_KASIR,SPV,MANAGER,OWNER')->name('finance.payroll');
     Route::post('/penggajian', [FinanceController::class, 'storePayroll'])->middleware('role:ADMIN_KASIR,SPV,MANAGER,OWNER')->name('finance.payroll.store');
 

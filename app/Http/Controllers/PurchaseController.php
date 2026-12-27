@@ -8,6 +8,7 @@ use App\Models\ChartOfAccount;
 use App\Models\Item;
 use App\Models\PurchaseInvoice;
 use App\Models\PurchaseOrder;
+use App\Models\PurchaseReturn;
 use App\Models\SparepartUnitQR;
 use App\Models\Supplier;
 use App\Models\TicketPartRequest;
@@ -168,6 +169,36 @@ class PurchaseController extends Controller
         $ret = $tx->createPurchaseReturn($invoice->id, $data, $request->user());
 
         return back()->with('status', "Retur Pembelian {$ret->return_number} berhasil diposting.");
+    }
+
+    public function returns(): View
+    {
+        $invoices = PurchaseInvoice::query()
+            ->with(['supplier', 'items'])
+            ->where('status', 'POSTED')
+            ->latest()
+            ->limit(50)
+            ->get();
+
+        $purchaseReturns = PurchaseReturn::query()
+            ->with(['supplier', 'purchaseInvoice', 'items'])
+            ->latest()
+            ->limit(50)
+            ->get();
+
+        $voidedInvoices = PurchaseInvoice::query()
+            ->with(['supplier'])
+            ->where('status', 'VOIDED')
+            ->latest('voided_at')
+            ->get();
+
+        $cashAccounts = ChartOfAccount::query()
+            ->where('is_cash_or_bank', true)
+            ->where('is_active', true)
+            ->orderBy('code')
+            ->get();
+
+        return view('purchases.returns', compact('invoices', 'purchaseReturns', 'voidedInvoices', 'cashAccounts'));
     }
 
     public function purchaseOrders(): View

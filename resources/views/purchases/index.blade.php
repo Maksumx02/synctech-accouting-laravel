@@ -182,6 +182,7 @@
     </x-list-toolbar>
 
     <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
+        <div class="overflow-x-auto">
         <table class="min-w-full divide-y divide-slate-200 text-xs">
             <thead class="bg-slate-50 text-left font-semibold text-slate-600">
                 <tr>
@@ -291,6 +292,7 @@
                 @endforelse
             </tbody>
         </table>
+        </div>
         <div class="border-t border-slate-100 px-4 py-2">{{ $invoices->links() }}</div>
     </div>
 
@@ -329,7 +331,7 @@
                             </button>
                         </div>
                         <div class="flex items-center gap-2">
-                            <img x-show="selectedSupplierCode" :src="'{{ route('qr.svg') }}?code=' + encodeURIComponent(selectedSupplierCode)" alt="QR Supplier" class="h-9 w-9 rounded border border-slate-200 bg-white p-0.5 shrink-0">
+                            <img x-show="selectedSupplierCode" :src="selectedSupplierCode ? '{{ route('qr.svg') }}?code=' + encodeURIComponent(selectedSupplierCode) : null" alt="QR Supplier" class="h-9 w-9 rounded border border-slate-200 bg-white p-0.5 shrink-0">
                             <select name="supplier_id" x-model="supplierId" @change="onSupplierChange()" class="flex-1 min-w-0 rounded border border-slate-300 bg-white px-2 py-1.5">
                                 <option value="">-- Pilih Supplier --</option>
                                 <template x-for="s in suppliers" :key="s.id">

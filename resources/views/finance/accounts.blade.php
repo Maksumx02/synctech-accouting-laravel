@@ -1,6 +1,6 @@
 @extends('layouts.app')
 
-@section('title', 'Akun & Bank (Kas, Bank & QRIS)')
+@section('title', 'Kas & Bank (Kas, Bank & QRIS)')
 @section('subtitle', ($canViewBankBalances ?? false) ? 'Saldo live seluruh akun keuangan dan transfer antar kas/bank/QRIS' : 'Daftar metode & akun pembayaran aktif (saldo bank & transfer khusus Manager ke atas)')
 
 @section('content')

@@ -1061,9 +1061,13 @@ class AccountingLedgerService
                         ? Money::sub($totalRev, $r['balance'])
                         : Money::add($totalRev, $r['balance']);
                 } elseif ($r['account_type'] === AccountType::COGS->value) {
-                    $totalCogs = Money::add($totalCogs, $r['balance']);
+                    $totalCogs = ($r['normal_balance'] === NormalBalance::CREDIT->value)
+                        ? Money::sub($totalCogs, $r['balance'])
+                        : Money::add($totalCogs, $r['balance']);
                 } else {
-                    $totalExp = Money::add($totalExp, $r['balance']);
+                    $totalExp = ($r['normal_balance'] === NormalBalance::CREDIT->value)
+                        ? Money::sub($totalExp, $r['balance'])
+                        : Money::add($totalExp, $r['balance']);
                 }
             }
         }
@@ -1129,25 +1133,37 @@ class AccountingLedgerService
         foreach ($rows as $r) {
             switch ($r['account_type']) {
                 case AccountType::ASSET->value:
-                    $totalAssets = Money::add($totalAssets, $r['balance']);
+                    $totalAssets = ($r['normal_balance'] === NormalBalance::CREDIT->value)
+                        ? Money::sub($totalAssets, $r['balance'])
+                        : Money::add($totalAssets, $r['balance']);
                     $bsRows[] = $r;
                     break;
                 case AccountType::LIABILITY->value:
-                    $totalLiabilities = Money::add($totalLiabilities, $r['balance']);
+                    $totalLiabilities = ($r['normal_balance'] === NormalBalance::DEBIT->value)
+                        ? Money::sub($totalLiabilities, $r['balance'])
+                        : Money::add($totalLiabilities, $r['balance']);
                     $bsRows[] = $r;
                     break;
                 case AccountType::EQUITY->value:
-                    $totalEquity = Money::add($totalEquity, $r['balance']);
+                    $totalEquity = ($r['normal_balance'] === NormalBalance::DEBIT->value)
+                        ? Money::sub($totalEquity, $r['balance'])
+                        : Money::add($totalEquity, $r['balance']);
                     $bsRows[] = $r;
                     break;
                 case AccountType::REVENUE->value:
-                    $rev = Money::add($rev, $r['balance']);
+                    $rev = ($r['normal_balance'] === NormalBalance::DEBIT->value)
+                        ? Money::sub($rev, $r['balance'])
+                        : Money::add($rev, $r['balance']);
                     break;
                 case AccountType::COGS->value:
-                    $cogs = Money::add($cogs, $r['balance']);
+                    $cogs = ($r['normal_balance'] === NormalBalance::CREDIT->value)
+                        ? Money::sub($cogs, $r['balance'])
+                        : Money::add($cogs, $r['balance']);
                     break;
                 case AccountType::EXPENSE->value:
-                    $exp = Money::add($exp, $r['balance']);
+                    $exp = ($r['normal_balance'] === NormalBalance::CREDIT->value)
+                        ? Money::sub($exp, $r['balance'])
+                        : Money::add($exp, $r['balance']);
                     break;
             }
         }

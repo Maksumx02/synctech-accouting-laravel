@@ -293,12 +293,22 @@ class Fase5ErdV11IntegrityTest extends TestCase
         $today = now()->toDateString();
         $gm = $ledger->getGrossMarginReport($today, $today);
         $inc = $ledger->getIncomeStatement($today, $today);
+        $bs = $ledger->getBalanceSheet($today);
 
         $this->assertSame('100000.00', $gm['sales_return']);
         $this->assertSame('200000.00', $gm['total_revenue']);
         $this->assertSame('80000.00', $gm['total_cogs']);
         $this->assertSame('120000.00', $gm['gross_profit']);
         $this->assertSame('200000.00', $inc['total_revenue']);
+
+        // Neraca wajib seimbang & Laba Periode Berjalan wajib identik dengan Laba Bersih
+        $this->assertTrue($bs['is_balanced'], 'Balance sheet must stay balanced after sales return (4-104).');
+        $this->assertSame($inc['net_profit'], $bs['current_period_net_profit']);
+        $rightSide = \App\Support\Money::add(
+            \App\Support\Money::add($bs['total_liabilities'], $bs['total_equity']),
+            $bs['current_period_net_profit']
+        );
+        $this->assertSame(0, \App\Support\Money::compare($bs['total_assets'], $rightSide));
     }
 
     public function test_sync_map_includes_all_v1_1_tables_in_parent_order_and_watermark(): void
@@ -420,5 +430,23 @@ class Fase5ErdV11IntegrityTest extends TestCase
             'terbilang' => $forms->terbilang($inv->grand_total),
         ])->render();
         $this->assertStringContainsString('PPN 11%', $rendered);
+    }
+
+    public function test_dedicated_purchase_and_sales_return_pages_render(): void
+    {
+        $owner = User::query()->where('username', 'owner')->firstOrFail();
+
+        $this->actingAs($owner)
+            ->get(route('purchases.returns'))
+            ->assertOk()
+            ->assertSee('Retur Pembelian (Nota Debit)')
+            ->assertSee('Buat Retur Pembelian Parsial');
+
+        $this->actingAs($owner)
+            ->get(route('sales.returns'))
+            ->assertOk()
+            ->assertSee('Retur Penjualan &amp; Klaim Garansi (RMA)', false)
+            ->assertSee('Buat Retur Penjualan Parsial')
+            ->assertDontSee('Retur Pembelian Parsial');
     }
 }

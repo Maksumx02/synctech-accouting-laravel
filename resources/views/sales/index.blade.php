@@ -340,7 +340,7 @@
                             </button>
                         </div>
                         <div class="flex items-center gap-2">
-                            <img x-show="selectedCustomerCode" :src="'{{ route('qr.svg') }}?code=' + encodeURIComponent(selectedCustomerCode)" alt="QR Pelanggan" class="h-9 w-9 rounded border border-slate-200 bg-white p-0.5 shrink-0">
+                            <img x-show="selectedCustomerCode" :src="selectedCustomerCode ? '{{ route('qr.svg') }}?code=' + encodeURIComponent(selectedCustomerCode) : null" alt="QR Pelanggan" class="h-9 w-9 rounded border border-slate-200 bg-white p-0.5 shrink-0">
                             <select name="customer_id" x-model="customerId" @change="salesTermsDays = ''; recalcSalesDue()" :required="ticketId === ''" class="flex-1 min-w-0 rounded border border-slate-300 bg-white px-2 py-1.5">
                                 <option value="">-- Pilih Pelanggan --</option>
                                 <template x-for="c in customers" :key="c.id">
@@ -356,7 +356,7 @@
                     <div class="rounded-lg border border-emerald-300 bg-emerald-50 p-3 space-y-2">
                         <div class="flex items-start gap-3">
                             <img x-show="selectedTicketPreset.device_code"
-                                 :src="'{{ route('qr.svg') }}?code=' + encodeURIComponent(selectedTicketPreset.device_code)"
+                                 :src="selectedTicketPreset.device_code ? '{{ route('qr.svg') }}?code=' + encodeURIComponent(selectedTicketPreset.device_code) : null"
                                  alt="QR Unit" class="h-12 w-12 rounded border border-emerald-200 bg-white p-0.5 shrink-0">
                             <div class="flex-1 min-w-0 space-y-0.5 text-emerald-950">
                                 <div class="font-bold text-xs">Pengambilan Unit &amp; Kelengkapan yang Ditinggal</div>

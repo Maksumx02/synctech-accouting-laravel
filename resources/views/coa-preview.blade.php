@@ -48,14 +48,14 @@
             <table class="min-w-full divide-y divide-slate-200 text-xs">
                 <thead class="bg-slate-50 text-left font-semibold uppercase tracking-wider text-slate-600">
                     <tr>
-                        <th class="px-4 py-3">Kode</th>
-                        <th class="px-4 py-3">Nama Akun</th>
-                        <th class="px-4 py-3">Kelompok</th>
-                        <th class="px-4 py-3">Saldo Normal</th>
-                        <th class="px-4 py-3 text-right">Saldo Awal</th>
-                        <th class="px-4 py-3 text-right">Saldo Berjalan</th>
-                        <th class="px-4 py-3">Kas/Bank</th>
-                        <th class="px-4 py-3 text-right">Aksi</th>
+                        <th class="px-3 py-2.5">Kode</th>
+                        <th class="px-3 py-2.5">Nama Akun</th>
+                        <th class="px-3 py-2.5">Kelompok</th>
+                        <th class="px-3 py-2.5">Normal</th>
+                        <th class="px-3 py-2.5 text-right">Saldo Awal</th>
+                        <th class="px-3 py-2.5 text-right">Saldo Berjalan</th>
+                        <th class="px-3 py-2.5">Kas</th>
+                        <th class="px-3 py-2.5 text-right">Aksi</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100">
@@ -64,20 +64,20 @@
                             $liveBal = $balanceMap[$acct->code]['balance'] ?? $acct->opening_balance;
                         @endphp
                         <tr class="hover:bg-slate-50">
-                            <td class="px-4 py-2 font-mono font-semibold text-slate-800">{{ $acct->code }}</td>
-                            <td class="px-4 py-2 font-medium text-slate-900">{{ $acct->name }}</td>
-                            <td class="px-4 py-2 text-slate-600">{{ $typeLabels[$acct->account_type->value] ?? $acct->account_type->value }}</td>
-                            <td class="px-4 py-2 text-slate-600">{{ $normalLabels[$acct->normal_balance->value] ?? $acct->normal_balance->value }}</td>
-                            <td class="px-4 py-2 text-right font-mono text-slate-600">{{ \App\Support\Money::formatRp($acct->opening_balance) }}</td>
-                            <td class="px-4 py-2 text-right font-mono font-bold text-slate-900">{{ \App\Support\Money::formatRp($liveBal) }}</td>
-                            <td class="px-4 py-2">
+                            <td class="px-3 py-2 font-mono font-semibold text-slate-800 whitespace-nowrap">{{ $acct->code }}</td>
+                            <td class="px-3 py-2 font-medium text-slate-900">{{ $acct->name }}</td>
+                            <td class="px-3 py-2 text-slate-600 whitespace-nowrap">{{ $typeLabels[$acct->account_type->value] ?? $acct->account_type->value }}</td>
+                            <td class="px-3 py-2 text-slate-600 whitespace-nowrap">{{ $normalLabels[$acct->normal_balance->value] ?? $acct->normal_balance->value }}</td>
+                            <td class="px-3 py-2 text-right font-mono text-slate-600 whitespace-nowrap">{{ \App\Support\Money::formatRp($acct->opening_balance) }}</td>
+                            <td class="px-3 py-2 text-right font-mono font-bold text-slate-900 whitespace-nowrap">{{ \App\Support\Money::formatRp($liveBal) }}</td>
+                            <td class="px-3 py-2">
                                 @if ($acct->is_cash_or_bank)
                                     <span class="rounded-full bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800">Ya</span>
                                 @else
                                     <span class="text-slate-400">-</span>
                                 @endif
                             </td>
-                            <td class="px-4 py-2 text-right whitespace-nowrap">
+                            <td class="px-3 py-2 text-right whitespace-nowrap">
                                 <form method="POST" action="{{ route('settings.coa.opening', $acct->id) }}" class="inline"
                                       onsubmit="const v = prompt('Saldo awal baru untuk {{ $acct->code }} ({{ addslashes($acct->name) }}):', '{{ (float) $acct->opening_balance }}'); if (v === null) return false; const r = prompt('Alasan perubahan saldo awal:'); if (!r) return false; this.opening_balance.value = v; this.reason.value = r;">
                                     @csrf

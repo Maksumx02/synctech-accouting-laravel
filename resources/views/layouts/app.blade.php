@@ -196,6 +196,10 @@
                            class="block rounded-md px-2.5 py-1.5 text-xs font-medium transition {{ request()->routeIs('purchases.po') ? 'bg-brand-600 text-white' : 'text-blue-200 hover:bg-white/10 hover:text-white' }}">
                             Pesanan Pembelian (PO)
                         </a>
+                        <a href="{{ route('purchases.returns') }}"
+                           class="block rounded-md px-2.5 py-1.5 text-xs font-medium transition {{ request()->routeIs('purchases.returns') ? 'bg-brand-600 text-white' : 'text-blue-200 hover:bg-white/10 hover:text-white' }}">
+                            Retur Pembelian
+                        </a>
                     </div>
                 </div>
 
@@ -255,7 +259,7 @@
                     </div>
                 </div>
 
-                {{-- Akun & Bank --}}
+                {{-- Kas & Bank --}}
                 <div x-data="{ open: {{ request()->routeIs('finance.*', 'settings.coa') ? 'true' : 'false' }} }">
                     <button @click="open = !open" type="button"
                             class="w-full cursor-pointer flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm font-medium transition {{ request()->routeIs('finance.*', 'settings.coa') ? 'text-white bg-white/10' : 'text-blue-100 hover:bg-white/10' }}">
@@ -263,14 +267,14 @@
                             <svg class="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                                 <path stroke-linecap="round" stroke-linejoin="round" d="M3 10h18M5 6h14M4 18h16M6 10v8m4-8v8m4-8v8m4-8v8"/>
                             </svg>
-                            <span class="truncate">Akun &amp; Bank</span>
+                            <span class="truncate">Kas &amp; Bank</span>
                         </span>
                         <svg class="h-3.5 w-3.5 transition-transform shrink-0" :class="open ? 'rotate-180' : ''" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
                     </button>
                     <div x-show="open" class="mt-0.5 ml-4 pl-3 border-l border-white/15 space-y-0.5">
                         <a href="{{ route('finance.accounts') }}"
                            class="block rounded-md px-2.5 py-1.5 text-xs font-medium transition {{ request()->routeIs('finance.accounts') ? 'bg-brand-600 text-white' : 'text-blue-200 hover:bg-white/10 hover:text-white' }}">
-                            Kas &amp; Bank
+                            Saldo &amp; Transfer Kas/Bank
                         </a>
                         <a href="{{ route('finance.payroll') }}"
                            class="block rounded-md px-2.5 py-1.5 text-xs font-medium transition {{ request()->routeIs('finance.payroll') ? 'bg-brand-600 text-white' : 'text-blue-200 hover:bg-white/10 hover:text-white' }}">

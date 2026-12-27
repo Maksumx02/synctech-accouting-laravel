@@ -297,7 +297,7 @@
                             </button>
                         </div>
                         <div class="flex items-center gap-2">
-                            <img x-show="selectedCustomerCode" :src="'{{ route('qr.svg') }}?code=' + encodeURIComponent(selectedCustomerCode)" alt="QR Pelanggan" class="h-10 w-10 rounded border border-slate-200 bg-white p-0.5 shrink-0">
+                            <img x-show="selectedCustomerCode" :src="selectedCustomerCode ? '{{ route('qr.svg') }}?code=' + encodeURIComponent(selectedCustomerCode) : null" alt="QR Pelanggan" class="h-10 w-10 rounded border border-slate-200 bg-white p-0.5 shrink-0">
                             <select name="customer_id" x-model="customerId" @change="onCustomerChange()" required class="flex-1 min-w-0 rounded-lg border border-slate-300 px-3 py-2">
                                 <option value="">-- Pilih Pelanggan --</option>
                                 <template x-for="c in customers" :key="c.id">
@@ -316,7 +316,7 @@
                             </button>
                         </div>
                         <div class="flex items-center gap-2">
-                            <img x-show="selectedDeviceCode" :src="'{{ route('qr.svg') }}?code=' + encodeURIComponent(selectedDeviceCode)" alt="QR Unit" class="h-10 w-10 rounded border border-slate-200 bg-white p-0.5 shrink-0">
+                            <img x-show="selectedDeviceCode" :src="selectedDeviceCode ? '{{ route('qr.svg') }}?code=' + encodeURIComponent(selectedDeviceCode) : null" alt="QR Unit" class="h-10 w-10 rounded border border-slate-200 bg-white p-0.5 shrink-0">
                             <select name="device_id" x-model="deviceId" required class="flex-1 min-w-0 rounded-lg border border-slate-300 px-3 py-2">
                                 <option value="" x-text="customerId ? (filteredDevices.length ? '-- Pilih Barang Pelanggan --' : '-- Belum ada barang, klik + Barang Baru --') : '-- Pilih Pelanggan dulu --'"></option>
                                 <template x-for="d in filteredDevices" :key="d.id">
@@ -545,7 +545,7 @@
             </div>
 
             <div class="flex items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
-                <img :src="'{{ route('qr.svg') }}?code=' + encodeURIComponent(nextDeviceCode)" alt="QR Unit" class="h-12 w-12 rounded border border-slate-200 bg-white p-0.5 shrink-0">
+                <img x-show="nextDeviceCode" :src="nextDeviceCode ? '{{ route('qr.svg') }}?code=' + encodeURIComponent(nextDeviceCode) : null" alt="QR Unit" class="h-12 w-12 rounded border border-slate-200 bg-white p-0.5 shrink-0">
                 <div class="min-w-0">
                     <div class="text-[10px] font-semibold uppercase text-slate-500">ID Stiker Unit (Otomatis &amp; Terkunci)</div>
                     <div class="font-mono font-bold text-slate-800" x-text="nextDeviceCode"></div>
