@@ -34,7 +34,7 @@ class Fase1FoundationTest extends TestCase
         $this->seed(DatabaseSeeder::class);
 
         $this->assertSame(7, User::query()->count());
-        $this->assertSame(23, ChartOfAccount::query()->count());
+        $this->assertSame(29, ChartOfAccount::query()->count());
         $this->assertSame(10, MasterBrand::query()->count());
         $this->assertSame(4, MasterDeviceType::query()->count());
         $this->assertSame(11, MasterCategory::query()->count());

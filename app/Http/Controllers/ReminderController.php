@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers;
 
+use App\Enums\DocumentStatus;
+use App\Models\PurchaseInvoice;
 use App\Services\ServiceReminderManager;
 use App\Services\ServiceTicketManager;
 use Illuminate\Http\Request;
@@ -19,6 +21,16 @@ class ReminderController extends Controller
             }
         }
 
-        return view('reminders.index', compact('summary', 'waLinks'));
+        $duePurchases = PurchaseInvoice::query()
+            ->with('supplier')
+            ->where('status', DocumentStatus::POSTED->value)
+            ->whereIn('payment_status', ['UNPAID', 'PARTIAL'])
+            ->where('payable_amount', '>', 0)
+            ->whereNotNull('due_date')
+            ->whereDate('due_date', '<=', now()->addDays(3)->toDateString())
+            ->orderBy('due_date')
+            ->get();
+
+        return view('reminders.index', compact('summary', 'waLinks', 'duePurchases'));
     }
 }

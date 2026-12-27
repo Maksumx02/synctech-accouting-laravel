@@ -79,7 +79,7 @@ class RbacPolicy
 
     public static function canApprovePartRequest(UserRole $role): bool
     {
-        return in_array($role, self::spvUp(), true);
+        return in_array($role, self::kasirUp(), true);
     }
 
     public static function canVoidDocument(UserRole $role): bool

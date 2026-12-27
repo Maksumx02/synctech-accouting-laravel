@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Enums\DPStatus;
 use App\Enums\ItemEntityType;
+use App\Enums\PartCostBearer;
 use App\Enums\PartRequestStatus;
 use App\Enums\PartUsageStatus;
 use App\Enums\PurchaseOrderStatus;
@@ -193,7 +194,15 @@ class ServiceTicketManager
             }
 
             $unitLeftAtShop = array_key_exists('unit_left_at_shop', $data) ? (bool) $data['unit_left_at_shop'] : true;
-            $initialStatus = $unitLeftAtShop ? TicketStatus::MASUK : TicketStatus::MENUNGGU_PART;
+            $indentName = trim((string) ($data['indent_part_name'] ?? ''));
+            $indentItemId = ! empty($data['indent_part_item_id']) ? (string) $data['indent_part_item_id'] : null;
+            $indentQty = max(1, (int) ($data['indent_part_qty'] ?? 1));
+            $indentItem = $indentItemId ? Item::query()->find($indentItemId) : null;
+            if ($indentName === '' && $indentItem) {
+                $indentName = (string) $indentItem->standardized_name;
+            }
+            $hasDirectOrder = ! empty($data['direct_part_order']) || $indentName !== '' || $indentItem !== null;
+            $initialStatus = ($unitLeftAtShop && ! $hasDirectOrder) ? TicketStatus::MASUK : TicketStatus::MENUNGGU_PART;
 
             $ticketNo = ! empty($data['ticket_number']) ? trim((string) $data['ticket_number']) : $this->codes->ticketNumber();
             if (ServiceTicket::query()->where('ticket_number', $ticketNo)->exists()) {
@@ -232,30 +241,42 @@ class ServiceTicketManager
                 'sync_status' => SyncStatus::PENDING->value,
             ]);
 
-            $indentName = trim((string) ($data['indent_part_name'] ?? ''));
+            $custodyNote = $unitLeftAtShop ? 'Unit ditinggal di toko' : 'Unit dibawa pulang';
+            $historyNote = $hasDirectOrder && $indentName !== ''
+                ? "Tanda terima dibuat ({$custodyNote}) + Order part langsung: {$indentName} (Qty {$indentQty})"
+                : ($unitLeftAtShop ? 'Tanda terima barang dibuat' : 'Order indent part dibuat: '.($indentName !== '' ? $indentName : '-'));
+
             $this->recordStatusHistory(
                 $ticket,
                 null,
                 $initialStatus,
                 $actor,
-                $unitLeftAtShop ? 'Tanda terima barang dibuat' : 'Order indent part dibuat: '.($indentName !== '' ? $indentName : '-'),
+                $historyNote,
                 $now,
             );
 
-            if (! $unitLeftAtShop && $indentName !== '') {
-                $firstCat = MasterCategory::query()->where('entity_type', ItemEntityType::BARANG_DAGANG->value)->first();
-                if ($firstCat) {
+            if ($hasDirectOrder && $indentName !== '') {
+                $firstCatId = $indentItem?->category_id
+                    ?? MasterCategory::query()->where('entity_type', ItemEntityType::BARANG_DAGANG->value)->value('id');
+                if ($firstCatId) {
+                    $estSellPrice = Money::normalize($data['estimated_part_cost'] ?? 0);
+                    if (! Money::isPositive($estSellPrice) && $indentItem) {
+                        $estSellPrice = Money::normalize($indentItem->default_sell_price ?? 0);
+                    }
+                    $bearer = PartCostBearer::tryFrom((string) ($data['cost_bearer'] ?? ''))
+                        ?? ($ticket->is_under_warranty ? PartCostBearer::WARRANTY_SHOP : PartCostBearer::CUSTOMER);
                     TicketPartRequest::query()->create([
                         'ticket_id' => $ticket->id,
                         'requested_by_id' => $actor->id,
-                        'item_id' => null,
-                        'category_id' => $firstCat->id,
-                        'brand_id' => $deviceBrandId,
+                        'item_id' => $indentItem?->id,
+                        'category_id' => $firstCatId,
+                        'brand_id' => $indentItem?->brand_id ?? $deviceBrandId,
                         'series_spec' => $indentName,
-                        'locked_params' => [],
+                        'locked_params' => $indentItem?->locked_params ?? [],
                         'standardized_part_name' => $indentName,
-                        'quantity' => 1,
-                        'estimated_sell_price' => Money::normalize($data['estimated_part_cost'] ?? 0),
+                        'quantity' => $indentQty,
+                        'estimated_sell_price' => $estSellPrice,
+                        'cost_bearer' => $bearer,
                         'status' => PartRequestStatus::CUSTOMER_CONFIRMED,
                         'customer_confirmed_at' => $now,
                         'node_origin' => $node,
@@ -268,9 +289,100 @@ class ServiceTicketManager
                 'ticket_number' => $ticket->ticket_number,
                 'status' => $ticket->status->value,
                 'unit_left_at_shop' => $ticket->unit_left_at_shop,
+                'direct_part_order' => $hasDirectOrder,
             ]);
 
             return $ticket->load('device');
+        });
+    }
+
+    /**
+     * Pengajuan order part langsung oleh Admin/Kasir (tanpa menunggu diagnosa teknisi).
+     *
+     * @param  array<string, mixed>  $data
+     */
+    public function createDirectPartOrder(string $ticketId, array $data, User $actor): TicketPartRequest
+    {
+        $ticket = $this->getTicketOrFail($ticketId);
+        if (in_array($ticket->status, [TicketStatus::SELESAI, TicketStatus::LUNAS, TicketStatus::BATAL], true)) {
+            throw new DomainException('Tidak dapat mengajukan order part untuk tiket yang sudah selesai, lunas, atau dibatalkan.');
+        }
+
+        $item = ! empty($data['item_id']) ? Item::query()->find($data['item_id']) : null;
+        $partName = trim((string) ($data['part_name'] ?? ''));
+        if ($partName === '' && $item) {
+            $partName = (string) $item->standardized_name;
+        }
+        if ($partName === '') {
+            throw new DomainException('Pilih sparepart dari katalog atau isi nama/spesifikasi part yang di-order.');
+        }
+
+        $qty = max(1, (int) ($data['quantity'] ?? 1));
+        $estSell = isset($data['estimated_sell_price']) && $data['estimated_sell_price'] !== ''
+            ? Money::normalize($data['estimated_sell_price'])
+            : ($item ? Money::normalize($item->default_sell_price ?? 0) : '0.00');
+
+        return DB::transaction(function () use ($ticket, $item, $partName, $qty, $estSell, $actor): TicketPartRequest {
+            $catId = $item?->category_id
+                ?? MasterCategory::query()->where('entity_type', ItemEntityType::BARANG_DAGANG->value)->value('id');
+            if (! $catId) {
+                throw new DomainException('Kategori barang dagang belum tersedia.');
+            }
+
+            $now = now();
+            $bearer = PartCostBearer::tryFrom((string) ($data['cost_bearer'] ?? ''))
+                ?? ($ticket->is_under_warranty ? PartCostBearer::WARRANTY_SHOP : PartCostBearer::CUSTOMER);
+            $req = TicketPartRequest::query()->create([
+                'ticket_id' => $ticket->id,
+                'requested_by_id' => $actor->id,
+                'item_id' => $item?->id,
+                'category_id' => $catId,
+                'brand_id' => $item?->brand_id ?? $ticket->brand_id,
+                'series_spec' => $partName,
+                'locked_params' => $item?->locked_params ?? [],
+                'standardized_part_name' => $partName,
+                'quantity' => $qty,
+                'estimated_sell_price' => $estSell,
+                'cost_bearer' => $bearer,
+                'status' => PartRequestStatus::CUSTOMER_CONFIRMED,
+                'customer_confirmed_at' => $now,
+                'node_origin' => config('synchtech.node_origin', 'PC'),
+                'sync_status' => SyncStatus::PENDING->value,
+            ]);
+
+            $oldStatus = $ticket->status;
+            if (in_array($oldStatus, [TicketStatus::MASUK, TicketStatus::DIKERJAKAN, TicketStatus::DIAGNOSA], true)) {
+                $ticket->update([
+                    'status' => TicketStatus::MENUNGGU_PART,
+                    'sync_status' => SyncStatus::PENDING->value,
+                ]);
+                $this->recordStatusHistory(
+                    $ticket,
+                    $oldStatus,
+                    TicketStatus::MENUNGGU_PART,
+                    $actor,
+                    "Order part langsung diajukan: {$partName} (Qty {$qty})",
+                    $now,
+                );
+            } else {
+                $this->recordStatusHistory(
+                    $ticket,
+                    $oldStatus,
+                    $oldStatus,
+                    $actor,
+                    "Order part tambahan diajukan: {$partName} (Qty {$qty})",
+                    $now,
+                );
+            }
+
+            $this->audit->log($actor, 'DIRECT_PART_ORDER_CREATED', 'ticket_part_requests', $req->id, afterData: [
+                'ticket_id' => $ticket->id,
+                'part_name' => $partName,
+                'quantity' => $qty,
+                'status' => PartRequestStatus::CUSTOMER_CONFIRMED->value,
+            ]);
+
+            return $req;
         });
     }
 
@@ -304,8 +416,14 @@ class ServiceTicketManager
     public function listOpenPool(): Collection
     {
         return ServiceTicket::query()
-            ->where('status', TicketStatus::MASUK->value)
             ->whereNull('technician_id')
+            ->where(function ($q) {
+                $q->where('status', TicketStatus::MASUK->value)
+                    ->orWhere(function ($sub) {
+                        $sub->where('status', TicketStatus::MENUNGGU_PART->value)
+                            ->where('unit_left_at_shop', true);
+                    });
+            })
             ->orderBy('created_at')
             ->get();
     }
@@ -313,21 +431,28 @@ class ServiceTicketManager
     public function claimTicket(string $ticketId, User $actor): ServiceTicket
     {
         $ticket = $this->getTicketOrFail($ticketId);
-        if ($ticket->status !== TicketStatus::MASUK || $ticket->technician_id !== null) {
+        $claimable = $ticket->technician_id === null && (
+            $ticket->status === TicketStatus::MASUK
+            || ($ticket->status === TicketStatus::MENUNGGU_PART && $ticket->unit_left_at_shop)
+        );
+        if (! $claimable) {
             throw new ConflictException('Tiket sudah diklaim atau tidak berada di bursa antrean.');
         }
+
+        $oldStatus = $ticket->status;
+        $newStatus = $oldStatus === TicketStatus::MASUK ? TicketStatus::DIKERJAKAN : TicketStatus::MENUNGGU_PART;
 
         $ticket->update([
             'technician_id' => $actor->id,
             'claimed_at' => now(),
-            'status' => TicketStatus::DIKERJAKAN,
+            'status' => $newStatus,
             'sync_status' => SyncStatus::PENDING->value,
         ]);
 
-        $this->recordStatusHistory($ticket, TicketStatus::MASUK, TicketStatus::DIKERJAKAN, $actor, 'Tiket diklaim teknisi');
+        $this->recordStatusHistory($ticket, $oldStatus, $newStatus, $actor, 'Tiket diklaim teknisi');
         $this->audit->log($actor, 'TICKET_CLAIMED', 'service_tickets', $ticket->id, afterData: [
             'technician_id' => $actor->id,
-            'status' => TicketStatus::DIKERJAKAN->value,
+            'status' => $newStatus->value,
         ]);
 
         return $ticket->fresh();
@@ -486,13 +611,28 @@ class ServiceTicketManager
         return DB::transaction(function () use ($req, $data, $actor): array {
             $node = config('synchtech.node_origin', 'PC');
             $estCost = Money::normalize($data['estimated_unit_cost'] ?? 0);
+            $supplierId = ! empty($data['supplier_id']) ? (string) $data['supplier_id'] : $req->supplier_id;
+            $bearer = PartCostBearer::tryFrom((string) ($data['cost_bearer'] ?? ''))
+                ?? ($req->cost_bearer ?? PartCostBearer::CUSTOMER);
+            $etaDate = ! empty($data['expected_arrival_date'])
+                ? Carbon::parse($data['expected_arrival_date'])->toDateString()
+                : null;
+            $trackingRef = isset($data['tracking_ref']) && trim((string) $data['tracking_ref']) !== ''
+                ? trim((string) $data['tracking_ref'])
+                : null;
+            $estSell = isset($data['estimated_sell_price']) && $data['estimated_sell_price'] !== '' && $data['estimated_sell_price'] !== null
+                ? Money::normalize($data['estimated_sell_price'])
+                : ($bearer === PartCostBearer::CUSTOMER ? $req->estimated_sell_price : Money::ZERO);
 
             $po = PurchaseOrder::query()->create([
                 'po_number' => $this->codes->poNumber(),
-                'supplier_id' => $data['supplier_id'] ?? null,
+                'supplier_id' => $supplierId,
                 'ticket_part_request_id' => $req->id,
                 'approved_by_id' => $actor->id,
-                'status' => PurchaseOrderStatus::DRAFT,
+                'status' => PurchaseOrderStatus::ORDERED,
+                'expected_arrival_date' => $etaDate,
+                'tracking_ref' => $trackingRef,
+                'cost_bearer' => $bearer,
                 'notes' => $data['notes'] ?? "Auto-PO dari Request Part {$req->standardized_part_name}",
                 'node_origin' => $node,
                 'sync_status' => SyncStatus::PENDING->value,
@@ -551,6 +691,9 @@ class ServiceTicketManager
 
             $req->update([
                 'item_id' => $itemId,
+                'supplier_id' => $supplierId,
+                'cost_bearer' => $bearer,
+                'estimated_sell_price' => $estSell,
                 'status' => PartRequestStatus::PO_CREATED,
                 'approved_by_id' => $actor->id,
                 'approved_at' => now(),
@@ -560,6 +703,11 @@ class ServiceTicketManager
 
             $this->audit->log($actor, 'PART_REQUEST_APPROVED_AUTO_PO_QR', 'ticket_part_requests', $req->id, afterData: [
                 'po_number' => $po->po_number,
+                'po_status' => PurchaseOrderStatus::ORDERED->value,
+                'cost_bearer' => $bearer->value,
+                'supplier_id' => $supplierId,
+                'expected_arrival_date' => $etaDate,
+                'tracking_ref' => $trackingRef,
                 'generated_qr_codes' => $qrCodes,
             ]);
 
@@ -639,15 +787,39 @@ class ServiceTicketManager
                 notes: "Reserve part ke tiket {$ticket->ticket_number}",
             );
 
+            $resolvedBearer = PartCostBearer::tryFrom((string) ($data['cost_bearer'] ?? ''));
+            if (! $resolvedBearer) {
+                $matchedReq = null;
+                if ($unitQr && $unitQr->purchase_order_id) {
+                    $matchedReq = TicketPartRequest::query()
+                        ->where('purchase_order_id', $unitQr->purchase_order_id)
+                        ->first();
+                }
+                if (! $matchedReq) {
+                    $matchedReq = TicketPartRequest::query()
+                        ->where('ticket_id', $ticket->id)
+                        ->where('item_id', $item->id)
+                        ->latest()
+                        ->first();
+                }
+                $resolvedBearer = $matchedReq?->cost_bearer
+                    ?? ($ticket->is_under_warranty ? PartCostBearer::WARRANTY_SHOP : PartCostBearer::CUSTOMER);
+            }
+
+            $sellPrice = $resolvedBearer !== PartCostBearer::CUSTOMER
+                ? Money::ZERO
+                : (isset($data['unit_sell_price']) && $data['unit_sell_price'] !== null
+                    ? Money::normalize($data['unit_sell_price'])
+                    : $item->default_sell_price);
+
             $usage = TicketPartUsage::query()->create([
                 'ticket_id' => $ticket->id,
                 'item_id' => $item->id,
                 'sparepart_unit_qr_id' => $unitQr?->id,
                 'quantity' => $qty,
                 'unit_hpp_snapshot' => $unitHpp,
-                'unit_sell_price' => isset($data['unit_sell_price']) && $data['unit_sell_price'] !== null
-                    ? Money::normalize($data['unit_sell_price'])
-                    : $item->default_sell_price,
+                'unit_sell_price' => $sellPrice,
+                'cost_bearer' => $resolvedBearer,
                 'warranty_days' => isset($data['warranty_days']) && $data['warranty_days'] !== null
                     ? (int) $data['warranty_days']
                     : (int) $item->default_warranty_days,

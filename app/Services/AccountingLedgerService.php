@@ -13,12 +13,15 @@ use App\Exceptions\ConflictException;
 use App\Exceptions\DomainException;
 use App\Exceptions\ForbiddenDomainException;
 use App\Exceptions\NotFoundDomainException;
+use App\Models\AccountingPeriod;
 use App\Models\ChartOfAccount;
 use App\Models\DailyClosingLog;
 use App\Models\DownPaymentNote;
 use App\Models\JournalEntry;
 use App\Models\JournalLine;
+use App\Models\PayrollRecord;
 use App\Models\ServiceTicket;
+use App\Models\TicketPartUsage;
 use App\Models\User;
 use App\Support\Money;
 use Carbon\Carbon;
@@ -200,6 +203,7 @@ class AccountingLedgerService
     }
 
     /**
+     * @param  list<string>  $deductionUsageIds
      * @return array<string, mixed>
      */
     public function recordPayrollPayment(
@@ -210,6 +214,9 @@ class AccountingLedgerService
         ?string $accountId = null,
         ?string $periodLabel = null,
         ?string $notes = null,
+        ?string $userId = null,
+        ?string $periodYm = null,
+        array $deductionUsageIds = [],
     ): array {
         $cat = strtoupper(trim($category));
         if (! isset(self::PAYROLL_CATEGORY_ACCOUNT_CODE[$cat])) {
@@ -220,65 +227,143 @@ class AccountingLedgerService
             throw new ForbiddenDomainException('Hanya Manager atau Owner yang berhak mencatat pembayaran Gaji dan Honor.');
         }
 
-        $amt = Money::normalize($amount);
-        if (! Money::isPositive($amt)) {
+        $grossAmt = Money::normalize($amount);
+        if (! Money::isPositive($grossAmt)) {
             throw new DomainException('Nominal pembayaran harus lebih dari Rp 0.');
+        }
+
+        $selectedUser = ! empty($userId) ? User::query()->find($userId) : null;
+        $recipient = trim($recipientName) !== '' ? trim($recipientName) : ($selectedUser?->full_name ?? '');
+        if ($recipient === '') {
+            throw new DomainException('Nama penerima wajib diisi.');
         }
 
         $expenseCode = self::PAYROLL_CATEGORY_ACCOUNT_CODE[$cat];
         $expenseAcct = $this->getAccountByCode($expenseCode);
         $fundingAcct = $this->resolvePaymentAccount(PaymentMethod::CASH, $accountId);
-        $recipient = trim($recipientName);
         $label = self::PAYROLL_CATEGORY_LABELS[$cat];
+        $resolvedPeriodYm = ($periodYm && preg_match('/^\d{4}-\d{2}$/', trim($periodYm))) ? trim($periodYm) : now()->format('Y-m');
 
-        $parts = ["{$label} - {$recipient}"];
-        if ($periodLabel !== null && trim($periodLabel) !== '') {
-            $parts[] = 'Periode: '.trim($periodLabel);
-        }
-        if ($notes !== null && trim($notes) !== '') {
-            $parts[] = trim($notes);
-        }
-        $description = implode(' | ', $parts);
+        return DB::transaction(function () use (
+            $cat, $grossAmt, $selectedUser, $recipient, $expenseCode, $expenseAcct, $fundingAcct,
+            $label, $periodLabel, $notes, $resolvedPeriodYm, $deductionUsageIds, $actor
+        ): array {
+            $deductionUsages = collect();
+            $deductionTotal = Money::ZERO;
+            if (! empty($deductionUsageIds)) {
+                $deductionUsages = TicketPartUsage::query()
+                    ->whereIn('id', $deductionUsageIds)
+                    ->where('cost_bearer', 'TECHNICIAN_DEDUCTION')
+                    ->whereNull('deducted_payroll_record_id')
+                    ->get();
 
-        $entry = $this->createBalancedJournal(
-            entryDate: now()->toDateString(),
-            description: $description,
-            referenceType: JournalReferenceType::PAYROLL_EXPENSE,
-            referenceId: null,
-            lines: [
-                ['account' => $expenseAcct, 'debit' => $amt, 'credit' => Money::ZERO, 'memo' => $recipient],
-                ['account' => $fundingAcct, 'debit' => Money::ZERO, 'credit' => $amt, 'memo' => "{$label} ke {$recipient}"],
-            ],
-            createdBy: $actor,
-        );
+                foreach ($deductionUsages as $u) {
+                    $deductionTotal = Money::add($deductionTotal, Money::mul($u->unit_hpp_snapshot, (string) $u->quantity));
+                }
+            }
 
-        $this->audit->log(
-            actor: $actor,
-            action: 'PAYROLL_EXPENSE_RECORDED',
-            entityType: 'journal_entries',
-            entityId: $entry->id,
-            reason: $description,
-            afterData: [
-                'category' => $cat,
-                'account_code' => $expenseCode,
-                'funding_account' => $fundingAcct->code,
+            if (Money::compare($deductionTotal, $grossAmt) > 0) {
+                throw new DomainException("Total potongan part ({$deductionTotal}) melebihi gaji bruto ({$grossAmt}).");
+            }
+            $netAmt = Money::sub($grossAmt, $deductionTotal);
+
+            $parts = ["{$label} - {$recipient}"];
+            if ($periodLabel !== null && trim($periodLabel) !== '') {
+                $parts[] = 'Periode: '.trim($periodLabel);
+            }
+            if (Money::isPositive($deductionTotal)) {
+                $parts[] = "Potongan Part: {$deductionTotal}";
+            }
+            if ($notes !== null && trim($notes) !== '') {
+                $parts[] = trim($notes);
+            }
+            $description = implode(' | ', $parts);
+
+            $lines = [
+                ['account' => $expenseAcct, 'debit' => $grossAmt, 'credit' => Money::ZERO, 'memo' => $recipient],
+            ];
+            if (Money::isPositive($deductionTotal)) {
+                $empArAcct = $this->ensureStandardAccount('1-202', 'Piutang Karyawan (Potongan Part)', AccountType::ASSET, NormalBalance::DEBIT);
+                $lines[] = ['account' => $empArAcct, 'debit' => Money::ZERO, 'credit' => $deductionTotal, 'memo' => "Pelunasan potongan part {$recipient}"];
+            }
+            if (Money::isPositive($netAmt)) {
+                $lines[] = ['account' => $fundingAcct, 'debit' => Money::ZERO, 'credit' => $netAmt, 'memo' => "{$label} bersih ke {$recipient}"];
+            }
+
+            $entry = $this->createBalancedJournal(
+                entryDate: now()->toDateString(),
+                description: $description,
+                referenceType: JournalReferenceType::PAYROLL_EXPENSE,
+                referenceId: null,
+                lines: $lines,
+                createdBy: $actor,
+            );
+
+            $record = PayrollRecord::query()->create([
+                'payroll_number' => $this->codes->payrollNumber(),
+                'user_id' => $selectedUser?->id,
                 'recipient_name' => $recipient,
-                'amount' => $amt,
-            ],
-        );
+                'category' => $cat,
+                'period_ym' => $resolvedPeriodYm,
+                'period_label' => $periodLabel ? trim($periodLabel) : null,
+                'gross_amount' => $grossAmt,
+                'deduction_amount' => $deductionTotal,
+                'net_amount' => $netAmt,
+                'account_id' => $fundingAcct->id,
+                'journal_entry_id' => $entry->id,
+                'notes' => $notes ? trim($notes) : null,
+                'paid_at' => now(),
+                'created_by_id' => $actor->id,
+                'node_origin' => config('synchtech.node_origin', 'PC'),
+                'sync_status' => SyncStatus::PENDING->value,
+            ]);
 
-        return [
-            'id' => $entry->id,
-            'journal_number' => $entry->journal_number,
-            'entry_date' => $entry->entry_date->toDateString(),
-            'category' => $cat,
-            'recipient_name' => $recipient,
-            'amount' => $amt,
-            'account_code' => $fundingAcct->code,
-            'account_name' => $fundingAcct->name,
-            'description' => $entry->description,
-            'created_at' => $entry->created_at?->toIso8601String(),
-        ];
+            if ($deductionUsages->isNotEmpty()) {
+                TicketPartUsage::query()
+                    ->whereIn('id', $deductionUsages->pluck('id')->all())
+                    ->update([
+                        'deducted_payroll_record_id' => $record->id,
+                        'sync_status' => SyncStatus::PENDING->value,
+                    ]);
+            }
+
+            $this->audit->log(
+                actor: $actor,
+                action: 'PAYROLL_EXPENSE_RECORDED',
+                entityType: 'payroll_records',
+                entityId: $record->id,
+                reason: $description,
+                afterData: [
+                    'payroll_number' => $record->payroll_number,
+                    'category' => $cat,
+                    'account_code' => $expenseCode,
+                    'funding_account' => $fundingAcct->code,
+                    'recipient_name' => $recipient,
+                    'gross_amount' => $grossAmt,
+                    'deduction_amount' => $deductionTotal,
+                    'net_amount' => $netAmt,
+                    'deducted_usage_count' => $deductionUsages->count(),
+                ],
+            );
+
+            return [
+                'id' => $record->id,
+                'payroll_number' => $record->payroll_number,
+                'journal_number' => $entry->journal_number,
+                'entry_date' => $entry->entry_date->toDateString(),
+                'period_ym' => $resolvedPeriodYm,
+                'category' => $cat,
+                'recipient_name' => $recipient,
+                'amount' => $netAmt,
+                'gross_amount' => $grossAmt,
+                'deduction_amount' => $deductionTotal,
+                'net_amount' => $netAmt,
+                'account_code' => $fundingAcct->code,
+                'account_name' => $fundingAcct->name,
+                'description' => $entry->description,
+                'created_at' => $record->created_at?->toIso8601String(),
+            ];
+        });
     }
 
     /**
@@ -286,6 +371,45 @@ class AccountingLedgerService
      */
     public function listPayrollPayments(User $actor, int $limit = 100): array
     {
+        $canViewSalary = in_array($actor->role, [UserRole::MANAGER, UserRole::OWNER, UserRole::DEVELOPER], true);
+
+        $records = PayrollRecord::query()
+            ->with(['account', 'journalEntry', 'user'])
+            ->latest('paid_at')
+            ->limit($limit)
+            ->get();
+
+        $result = [];
+        $linkedJournalIds = [];
+
+        foreach ($records as $rec) {
+            if (! $canViewSalary && in_array($rec->category, ['GAJI', 'HONOR'], true)) {
+                continue;
+            }
+            if ($rec->journal_entry_id) {
+                $linkedJournalIds[$rec->journal_entry_id] = true;
+            }
+            $result[] = [
+                'id' => $rec->id,
+                'payroll_number' => $rec->payroll_number,
+                'journal_number' => $rec->journalEntry?->journal_number ?? '-',
+                'entry_date' => $rec->paid_at?->toDateString() ?? $rec->created_at?->toDateString(),
+                'period_ym' => $rec->period_ym,
+                'category' => $rec->category,
+                'recipient_name' => $rec->recipient_name,
+                'user_username' => $rec->user?->username,
+                'gross_amount' => Money::normalize($rec->gross_amount),
+                'deduction_amount' => Money::normalize($rec->deduction_amount),
+                'net_amount' => Money::normalize($rec->net_amount),
+                'amount' => Money::normalize($rec->net_amount),
+                'account_code' => $rec->account?->code ?? '-',
+                'account_name' => $rec->account?->name ?? '-',
+                'description' => $rec->journalEntry?->description ?? ($rec->notes ?? $rec->category),
+                'created_at' => $rec->created_at?->toIso8601String(),
+            ];
+        }
+
+        // Backward-compatible fallback for legacy payroll journals before v1.1
         $entries = JournalEntry::query()
             ->with('lines')
             ->where('reference_type', JournalReferenceType::PAYROLL_EXPENSE->value)
@@ -293,46 +417,52 @@ class AccountingLedgerService
             ->limit($limit)
             ->get();
 
-        if ($entries->isEmpty()) {
-            return [];
-        }
+        if ($entries->isNotEmpty()) {
+            $acctMap = $this->listCoa()->keyBy('id');
+            $codeToCategory = array_flip(self::PAYROLL_CATEGORY_ACCOUNT_CODE);
 
-        $acctMap = $this->listCoa()->keyBy('id');
-        $codeToCategory = array_flip(self::PAYROLL_CATEGORY_ACCOUNT_CODE);
-        $canViewSalary = in_array($actor->role, [UserRole::MANAGER, UserRole::OWNER, UserRole::DEVELOPER], true);
+            foreach ($entries as $entry) {
+                if (isset($linkedJournalIds[$entry->id])) {
+                    continue;
+                }
+                $debitLine = $entry->lines->first(fn (JournalLine $ln) => Money::isPositive($ln->debit));
+                $creditLine = $entry->lines->first(fn (JournalLine $ln) => Money::isPositive($ln->credit));
+                if (! $debitLine || ! $creditLine) {
+                    continue;
+                }
+                $expAcct = $acctMap->get($debitLine->account_id);
+                $fundAcct = $acctMap->get($creditLine->account_id);
+                if (! $expAcct || ! $fundAcct) {
+                    continue;
+                }
+                $cat = $codeToCategory[$expAcct->code] ?? null;
+                if (! $cat) {
+                    continue;
+                }
+                if (! $canViewSalary && in_array($cat, ['GAJI', 'HONOR'], true)) {
+                    continue;
+                }
 
-        $result = [];
-        foreach ($entries as $entry) {
-            $debitLine = $entry->lines->first(fn (JournalLine $ln) => Money::isPositive($ln->debit));
-            $creditLine = $entry->lines->first(fn (JournalLine $ln) => Money::isPositive($ln->credit));
-            if (! $debitLine || ! $creditLine) {
-                continue;
+                $amt = Money::normalize($debitLine->debit);
+                $result[] = [
+                    'id' => $entry->id,
+                    'payroll_number' => '-',
+                    'journal_number' => $entry->journal_number,
+                    'entry_date' => $entry->entry_date->toDateString(),
+                    'period_ym' => $entry->entry_date->format('Y-m'),
+                    'category' => $cat,
+                    'recipient_name' => $debitLine->memo ?: $entry->description,
+                    'user_username' => null,
+                    'gross_amount' => $amt,
+                    'deduction_amount' => Money::ZERO,
+                    'net_amount' => $amt,
+                    'amount' => $amt,
+                    'account_code' => $fundAcct->code,
+                    'account_name' => $fundAcct->name,
+                    'description' => $entry->description,
+                    'created_at' => $entry->created_at?->toIso8601String(),
+                ];
             }
-            $expAcct = $acctMap->get($debitLine->account_id);
-            $fundAcct = $acctMap->get($creditLine->account_id);
-            if (! $expAcct || ! $fundAcct) {
-                continue;
-            }
-            $cat = $codeToCategory[$expAcct->code] ?? null;
-            if (! $cat) {
-                continue;
-            }
-            if (! $canViewSalary && in_array($cat, ['GAJI', 'HONOR'], true)) {
-                continue;
-            }
-
-            $result[] = [
-                'id' => $entry->id,
-                'journal_number' => $entry->journal_number,
-                'entry_date' => $entry->entry_date->toDateString(),
-                'category' => $cat,
-                'recipient_name' => $debitLine->memo ?: $entry->description,
-                'amount' => Money::normalize($debitLine->debit),
-                'account_code' => $fundAcct->code,
-                'account_name' => $fundAcct->name,
-                'description' => $entry->description,
-                'created_at' => $entry->created_at?->toIso8601String(),
-            ];
         }
 
         return $result;
@@ -454,6 +584,7 @@ class AccountingLedgerService
         }
 
         $dateStr = $entryDate instanceof CarbonInterface ? $entryDate->toDateString() : $entryDate;
+        $this->assertPeriodOpen($dateStr);
 
         return DB::transaction(function () use (
             $dateStr,
@@ -520,6 +651,27 @@ class AccountingLedgerService
         );
     }
 
+    public function ensureStandardAccount(
+        string $code,
+        string $name,
+        AccountType $type,
+        NormalBalance $normal,
+    ): ChartOfAccount {
+        return ChartOfAccount::query()->firstOrCreate(
+            ['code' => $code],
+            [
+                'name' => $name,
+                'account_type' => $type,
+                'normal_balance' => $normal,
+                'is_system_account' => true,
+                'is_cash_or_bank' => false,
+                'opening_balance' => 0.00,
+                'is_active' => true,
+                'sync_status' => SyncStatus::SYNCED->value,
+            ]
+        );
+    }
+
     public function postPurchaseSparepart(
         string $invoiceId,
         string $invoiceNumber,
@@ -527,19 +679,40 @@ class AccountingLedgerService
         ChartOfAccount $creditAccount,
         User $actor,
         string|CarbonInterface $entryDate,
+        string|int|float $taxAmount = 0,
+        ?ChartOfAccount $payableAccount = null,
+        string|int|float $paidNowAmount = 0,
+        string|int|float $payableAmount = 0,
     ): JournalEntry {
         $cost = Money::normalize($totalInventoryCost);
+        $tax = Money::normalize($taxAmount);
         $invAcct = $this->getAccountByCode('1-301');
+
+        $lines = [
+            ['account' => $invAcct, 'debit' => $cost, 'credit' => Money::ZERO, 'memo' => "Persediaan {$invoiceNumber}"],
+        ];
+        if (Money::isPositive($tax)) {
+            $ppnAcct = $this->ensureStandardAccount('1-401', 'PPN Masukan', AccountType::ASSET, NormalBalance::DEBIT);
+            $lines[] = ['account' => $ppnAcct, 'debit' => $tax, 'credit' => Money::ZERO, 'memo' => "PPN Masukan 11% {$invoiceNumber}"];
+        }
+
+        $paidNow = Money::normalize($paidNowAmount);
+        $payable = Money::normalize($payableAmount);
+        $grandTotal = Money::add($cost, $tax);
+
+        if ($payableAccount && Money::isPositive($paidNow) && Money::isPositive($payable)) {
+            $lines[] = ['account' => $creditAccount, 'debit' => Money::ZERO, 'credit' => $paidNow, 'memo' => "DP/Bayar awal {$invoiceNumber}"];
+            $lines[] = ['account' => $payableAccount, 'debit' => Money::ZERO, 'credit' => $payable, 'memo' => "Hutang usaha {$invoiceNumber}"];
+        } else {
+            $lines[] = ['account' => $creditAccount, 'debit' => Money::ZERO, 'credit' => $grandTotal, 'memo' => "Pembayaran/Hutang {$invoiceNumber}"];
+        }
 
         return $this->createBalancedJournal(
             entryDate: $entryDate,
-            description: "Faktur Beli Sparepart {$invoiceNumber} (termasuk ongkir proporsional)",
+            description: "Faktur Beli Sparepart {$invoiceNumber} (termasuk ongkir/diskon)".(Money::isPositive($tax) ? ' + PPN 11%' : ''),
             referenceType: JournalReferenceType::FAKTUR_BELI_SPAREPART,
             referenceId: $invoiceId,
-            lines: [
-                ['account' => $invAcct, 'debit' => $cost, 'credit' => Money::ZERO, 'memo' => "Persediaan {$invoiceNumber}"],
-                ['account' => $creditAccount, 'debit' => Money::ZERO, 'credit' => $cost, 'memo' => "Pembayaran/Hutang {$invoiceNumber}"],
-            ],
+            lines: $lines,
             createdBy: $actor,
         );
     }
@@ -554,6 +727,10 @@ class AccountingLedgerService
         ChartOfAccount $creditAccount,
         User $actor,
         string|CarbonInterface $entryDate,
+        string|int|float $taxAmount = 0,
+        ?ChartOfAccount $payableAccount = null,
+        string|int|float $paidNowAmount = 0,
+        string|int|float $payableAmount = 0,
     ): JournalEntry {
         $total = Money::ZERO;
         $lines = [];
@@ -564,11 +741,26 @@ class AccountingLedgerService
             $lines[] = ['account' => $row['account'], 'debit' => $amt, 'credit' => Money::ZERO, 'memo' => $row['memo']];
         }
 
-        $lines[] = ['account' => $creditAccount, 'debit' => Money::ZERO, 'credit' => $total, 'memo' => "Pembayaran/Hutang {$invoiceNumber}"];
+        $tax = Money::normalize($taxAmount);
+        if (Money::isPositive($tax)) {
+            $ppnAcct = $this->ensureStandardAccount('1-401', 'PPN Masukan', AccountType::ASSET, NormalBalance::DEBIT);
+            $lines[] = ['account' => $ppnAcct, 'debit' => $tax, 'credit' => Money::ZERO, 'memo' => "PPN Masukan 11% {$invoiceNumber}"];
+            $total = Money::add($total, $tax);
+        }
+
+        $paidNow = Money::normalize($paidNowAmount);
+        $payable = Money::normalize($payableAmount);
+
+        if ($payableAccount && Money::isPositive($paidNow) && Money::isPositive($payable)) {
+            $lines[] = ['account' => $creditAccount, 'debit' => Money::ZERO, 'credit' => $paidNow, 'memo' => "DP/Bayar awal {$invoiceNumber}"];
+            $lines[] = ['account' => $payableAccount, 'debit' => Money::ZERO, 'credit' => $payable, 'memo' => "Hutang usaha {$invoiceNumber}"];
+        } else {
+            $lines[] = ['account' => $creditAccount, 'debit' => Money::ZERO, 'credit' => $total, 'memo' => "Pembayaran/Hutang {$invoiceNumber}"];
+        }
 
         return $this->createBalancedJournal(
             entryDate: $entryDate,
-            description: "Faktur Beli Operasional / Consumables {$invoiceNumber}",
+            description: "Faktur Beli Operasional / Consumables {$invoiceNumber}".(Money::isPositive($tax) ? ' + PPN 11%' : ''),
             referenceType: JournalReferenceType::FAKTUR_BELI_OPERASIONAL,
             referenceId: $invoiceId,
             lines: $lines,
@@ -578,6 +770,7 @@ class AccountingLedgerService
 
     /**
      * @param  list<array{account: ChartOfAccount, amount: string|int|float, memo: string}>  $paymentDebits
+     * @param  list<array{account: ChartOfAccount, amount: string|int|float, memo: string}>  $hppDebits
      */
     public function postSalesInvoice(
         string $invoiceId,
@@ -590,6 +783,8 @@ class AccountingLedgerService
         string|int|float $totalHpp,
         User $actor,
         string|CarbonInterface|null $entryDate = null,
+        array $hppDebits = [],
+        string|int|float $taxAmount = 0,
     ): JournalEntry {
         $lines = [];
 
@@ -620,10 +815,30 @@ class AccountingLedgerService
             $lines[] = ['account' => $this->getAccountByCode('4-103'), 'debit' => Money::ZERO, 'credit' => $check, 'memo' => "Jasa cek {$invoiceNumber}"];
         }
 
-        $hpp = Money::normalize($totalHpp);
-        if (Money::isPositive($hpp)) {
-            $lines[] = ['account' => $this->getAccountByCode('5-101'), 'debit' => $hpp, 'credit' => Money::ZERO, 'memo' => "HPP {$invoiceNumber}"];
-            $lines[] = ['account' => $this->getAccountByCode('1-301'), 'debit' => Money::ZERO, 'credit' => $hpp, 'memo' => "Pengurangan persediaan {$invoiceNumber}"];
+        $tax = Money::normalize($taxAmount);
+        if (Money::isPositive($tax)) {
+            $ppnOutAcct = $this->ensureStandardAccount('2-104', 'PPN Keluaran (PKP)', AccountType::LIABILITY, NormalBalance::CREDIT);
+            $lines[] = ['account' => $ppnOutAcct, 'debit' => Money::ZERO, 'credit' => $tax, 'memo' => "PPN Keluaran 11% {$invoiceNumber}"];
+        }
+
+        if (! empty($hppDebits)) {
+            $hppSum = Money::ZERO;
+            foreach ($hppDebits as $row) {
+                $amt = Money::normalize($row['amount']);
+                if (Money::isPositive($amt)) {
+                    $lines[] = ['account' => $row['account'], 'debit' => $amt, 'credit' => Money::ZERO, 'memo' => $row['memo']];
+                    $hppSum = Money::add($hppSum, $amt);
+                }
+            }
+            if (Money::isPositive($hppSum)) {
+                $lines[] = ['account' => $this->getAccountByCode('1-301'), 'debit' => Money::ZERO, 'credit' => $hppSum, 'memo' => "Pengurangan persediaan {$invoiceNumber}"];
+            }
+        } else {
+            $hpp = Money::normalize($totalHpp);
+            if (Money::isPositive($hpp)) {
+                $lines[] = ['account' => $this->getAccountByCode('5-101'), 'debit' => $hpp, 'credit' => Money::ZERO, 'memo' => "HPP {$invoiceNumber}"];
+                $lines[] = ['account' => $this->getAccountByCode('1-301'), 'debit' => Money::ZERO, 'credit' => $hpp, 'memo' => "Pengurangan persediaan {$invoiceNumber}"];
+            }
         }
 
         return $this->createBalancedJournal(
@@ -811,7 +1026,8 @@ class AccountingLedgerService
         $serviceRev = $byCode['4-101'] ?? Money::ZERO;
         $partsRev = $byCode['4-102'] ?? Money::ZERO;
         $checkRev = $byCode['4-103'] ?? Money::ZERO;
-        $totalRev = Money::add(Money::add($serviceRev, $partsRev), $checkRev);
+        $salesReturn = $byCode['4-104'] ?? Money::ZERO;
+        $totalRev = Money::sub(Money::add(Money::add($serviceRev, $partsRev), $checkRev), $salesReturn);
 
         return [
             'start_date' => $startDate,
@@ -819,6 +1035,7 @@ class AccountingLedgerService
             'service_revenue' => $serviceRev,
             'sparepart_revenue' => $partsRev,
             'check_fee_revenue' => $checkRev,
+            'sales_return' => $salesReturn,
             'total_revenue' => $totalRev,
             'total_cogs' => $totalCogs,
             'gross_profit' => Money::sub($totalRev, $totalCogs),
@@ -840,7 +1057,9 @@ class AccountingLedgerService
             if (in_array($r['account_type'], [AccountType::REVENUE->value, AccountType::COGS->value, AccountType::EXPENSE->value], true)) {
                 $breakdown[] = $r;
                 if ($r['account_type'] === AccountType::REVENUE->value) {
-                    $totalRev = Money::add($totalRev, $r['balance']);
+                    $totalRev = ($r['normal_balance'] === NormalBalance::DEBIT->value)
+                        ? Money::sub($totalRev, $r['balance'])
+                        : Money::add($totalRev, $r['balance']);
                 } elseif ($r['account_type'] === AccountType::COGS->value) {
                     $totalCogs = Money::add($totalCogs, $r['balance']);
                 } else {
@@ -945,6 +1164,88 @@ class AccountingLedgerService
             'is_balanced' => Money::compare($totalAssets, $rightSide) === 0,
             'rows' => $bsRows,
         ];
+    }
+
+    public function assertPeriodOpen(string $entryDate): void
+    {
+        $ym = substr($entryDate, 0, 7);
+        if (! preg_match('/^\d{4}-\d{2}$/', $ym)) {
+            return;
+        }
+        $isClosed = AccountingPeriod::query()
+            ->where('period_ym', $ym)
+            ->where('is_closed', true)
+            ->exists();
+        if ($isClosed) {
+            throw new DomainException("Periode akuntansi {$ym} sudah ditutup buku (terkunci). Buka kembali periode terlebih dahulu untuk memposting transaksi.");
+        }
+    }
+
+    public function closeAccountingPeriod(string $periodYm, User $actor, ?string $notes = null): AccountingPeriod
+    {
+        if (! in_array($actor->role, [UserRole::MANAGER, UserRole::OWNER, UserRole::DEVELOPER], true)) {
+            throw new ForbiddenDomainException('Hanya Manager atau Owner yang boleh menutup buku bulanan.');
+        }
+        $ym = trim($periodYm);
+        if (! preg_match('/^\d{4}-\d{2}$/', $ym)) {
+            throw new DomainException('Format periode wajib YYYY-MM (contoh: 2026-12).');
+        }
+
+        $period = AccountingPeriod::query()->updateOrCreate(
+            ['period_ym' => $ym],
+            [
+                'is_closed' => true,
+                'closed_by_id' => $actor->id,
+                'closed_at' => now(),
+                'notes' => $notes ? trim($notes) : null,
+                'node_origin' => config('synchtech.node_origin', 'PC'),
+                'sync_status' => SyncStatus::PENDING->value,
+            ]
+        );
+
+        $this->audit->log(
+            actor: $actor,
+            action: 'ACCOUNTING_PERIOD_CLOSED',
+            entityType: 'accounting_periods',
+            entityId: $period->id,
+            reason: $notes,
+            afterData: ['period_ym' => $ym, 'is_closed' => true],
+        );
+
+        return $period->fresh(['closedBy', 'reopenedBy']);
+    }
+
+    public function reopenAccountingPeriod(string $periodId, User $actor, string $reason): AccountingPeriod
+    {
+        if (! in_array($actor->role, [UserRole::MANAGER, UserRole::OWNER, UserRole::DEVELOPER], true)) {
+            throw new ForbiddenDomainException('Hanya Manager atau Owner yang boleh membuka kembali periode tutup buku.');
+        }
+        if (trim($reason) === '') {
+            throw new DomainException('Alasan membuka kembali periode wajib diisi.');
+        }
+        $period = AccountingPeriod::query()->find($periodId);
+        if (! $period) {
+            throw new NotFoundDomainException('Periode akuntansi tidak ditemukan.');
+        }
+
+        $period->update([
+            'is_closed' => false,
+            'reopened_by_id' => $actor->id,
+            'reopened_at' => now(),
+            'notes' => trim($reason),
+            'sync_status' => SyncStatus::PENDING->value,
+        ]);
+
+        $this->audit->log(
+            actor: $actor,
+            action: 'ACCOUNTING_PERIOD_REOPENED',
+            entityType: 'accounting_periods',
+            entityId: $period->id,
+            reason: $reason,
+            afterData: ['period_ym' => $period->period_ym, 'is_closed' => false],
+        );
+
+        return $period->fresh(['closedBy', 'reopenedBy']);
     }
 
     public function generateDailyClosing(?CarbonInterface $date = null): DailyClosingLog

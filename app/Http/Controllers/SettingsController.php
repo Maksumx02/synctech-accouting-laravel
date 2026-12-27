@@ -150,17 +150,19 @@ class SettingsController extends Controller
             'id' => ['nullable', 'string', 'max:80'],
             'name' => ['required', 'string', 'max:120'],
             'doc_type' => ['required', 'in:sales_invoice,service_receipt'],
+            'style_variant' => ['nullable', 'in:accurate,modern,thermal'],
             'is_default' => ['nullable', 'boolean'],
-            'paper_size' => ['required', 'in:A5,A4,80mm'],
+            'paper_size' => ['required', 'in:A5,A4,A6,1_3_A4,80mm'],
             'orientation' => ['required', 'in:landscape,portrait'],
             'margin_mm' => ['required', 'numeric', 'min:2', 'max:25'],
-            'header_height_mm' => ['required', 'numeric', 'min:20', 'max:100'],
-            'footer_height_mm' => ['required', 'numeric', 'min:20', 'max:100'],
+            'header_height_mm' => ['required', 'numeric', 'min:15', 'max:100'],
+            'footer_height_mm' => ['required', 'numeric', 'min:15', 'max:100'],
             'base_font_px' => ['required', 'numeric', 'min:6', 'max:14'],
             'accent_color' => ['nullable', 'string', 'max:20'],
             'show_grid' => ['nullable', 'boolean'],
             'header_elements' => ['required', 'array'],
             'table_columns' => ['required', 'array'],
+            'table_style' => ['nullable', 'array'],
             'footer_elements' => ['required', 'array'],
         ]);
 
@@ -226,20 +228,25 @@ class SettingsController extends Controller
 
         if ($docType === 'service_receipt') {
             $sampleTicket = (object) [
-                'ticket_number' => 'PC-SRV-CONTOH-001',
+                'ticket_number' => '000145',
                 'created_at' => now(),
                 'receipt_qr_code' => 'RCP-CONTOH-001',
                 'unit_qr_code' => 'DEV-PC-001',
                 'serial_number' => 'PF2ABC123',
-                'device_model' => 'ThinkPad T14 Gen 2',
+                'device_model' => 'L645',
                 'accessories_included' => 'Charger / Adaptor, Tas / Sleeve',
-                'initial_complaint' => 'Mati total setelah kena lonjakan listrik',
+                'initial_complaint' => 'Maintenance, Ganti SSD, install',
                 'physical_condition_notes' => 'Bodi mulus, baut lengkap',
                 'estimated_duration' => '3 Hari',
-                'estimated_service_fee' => 250000,
-                'estimated_part_cost' => 150000,
-                'customer' => (object) ['full_name' => 'Budi Santoso (Contoh)', 'customer_code' => 'CUST-0001', 'phone' => '081234567890'],
-                'brand' => (object) ['name' => 'Lenovo'],
+                'estimated_service_fee' => 150000,
+                'estimated_part_cost' => 250000,
+                'unit_left_at_shop' => true,
+                'indent_part_name' => null,
+                'asset_label' => null,
+                'downPaymentNotes' => collect(),
+                'customer' => (object) ['full_name' => 'Rayyan', 'customer_code' => 'CUST-0001', 'address' => 'Pangsud 150A, Gresik', 'phone' => '081336671977'],
+                'brand' => (object) ['name' => 'Toshiba'],
+                'deviceType' => (object) ['name' => 'Laptop'],
                 'device' => (object) ['device_code' => 'DEV-PC-001'],
                 'receivedBy' => (object) ['full_name' => $request->user()->full_name],
             ];
@@ -264,16 +271,16 @@ class SettingsController extends Controller
         }
 
         $sampleInvoice = (object) [
-            'invoice_number' => 'PC-INV-CONTOH-001',
+            'invoice_number' => '1314',
             'created_at' => now(),
             'status' => (object) ['value' => 'PAID'],
             'warranty_qr_code' => 'WAR-CONTOH-001',
-            'grand_total' => 650000,
+            'grand_total' => 3040000,
             'discount_amount' => 0,
-            'dp_deducted_amount' => 150000,
-            'paid_amount' => 500000,
+            'dp_deducted_amount' => 0,
+            'paid_amount' => 3040000,
             'receivable_amount' => 0,
-            'customer' => (object) ['full_name' => 'PT Contoh Sejahtera', 'customer_code' => 'CUST-CORP-001', 'phone' => '081234567890'],
+            'customer' => (object) ['full_name' => 'User', 'customer_code' => 'CUST-0058', 'address' => 'Jl. Pangsud 150A, Gresik', 'phone' => '081234567890'],
             'creator' => (object) ['full_name' => $request->user()->full_name],
             'ticket' => (object) [
                 'ticket_number' => 'PC-SRV-001',
@@ -288,8 +295,8 @@ class SettingsController extends Controller
                 'deviceType' => (object) ['name' => 'Laptop'],
             ],
             'items' => collect([
-                (object) ['id' => '1', 'item_type' => (object) ['value' => 'SERVICE_FEE'], 'description' => 'Perbaikan Laptop Lenovo ThinkPad T14 — Ganti IC', 'quantity' => 1, 'unit_price' => 250000, 'warranty_days' => 30, 'line_total' => 250000, 'item' => null],
-                (object) ['id' => '2', 'item_type' => (object) ['value' => 'SPAREPART'], 'description' => 'Keyboard Lenovo ThinkPad T14', 'quantity' => 1, 'unit_price' => 400000, 'warranty_days' => 90, 'line_total' => 400000, 'item' => (object) ['sku' => 'KBD-001']],
+                (object) ['id' => '1', 'item_type' => (object) ['value' => 'SERVICE_FEE'], 'description' => 'Perbaikan printer canon G2010', 'quantity' => 2, 'unit_price' => 1320000, 'warranty_days' => 30, 'line_total' => 2640000, 'item' => (object) ['name' => 'Perbaikan printer canon G2010', 'sku' => null]],
+                (object) ['id' => '2', 'item_type' => (object) ['value' => 'SPAREPART'], 'description' => 'Keyboard Lenovo ThinkPad T14', 'quantity' => 1, 'unit_price' => 400000, 'warranty_days' => 90, 'line_total' => 400000, 'item' => (object) ['name' => 'Keyboard Lenovo ThinkPad T14', 'sku' => 'KBD-001']],
             ]),
         ];
         $invoiceQr = $qr->generatePngBase64('PC-INV-CONTOH-001', 4, 1);

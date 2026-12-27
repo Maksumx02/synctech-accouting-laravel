@@ -45,6 +45,7 @@ Route::middleware('auth')->group(function () {
         Route::get('/history', [ServiceTicketController::class, 'history'])->name('history');
         Route::get('/{ticket}', [ServiceTicketController::class, 'show'])->name('show');
         Route::post('/{ticket}/unit-arrived', [ServiceTicketController::class, 'markUnitArrived'])->name('unit-arrived');
+        Route::post('/{ticket}/order-part', [ServiceTicketController::class, 'storePartOrder'])->name('part-order');
         Route::post('/{ticket}/dp', [ServiceTicketController::class, 'storeDp'])->name('dp.store');
         Route::post('/{ticket}/cancel', [ServiceTicketController::class, 'cancel'])->name('cancel');
         Route::post('/{ticket}/dp/{dp}/settle', [ServiceTicketController::class, 'settleDp'])->name('dp.settle');
@@ -74,6 +75,7 @@ Route::middleware('auth')->group(function () {
         Route::get('/retur-garansi', [SalesController::class, 'returnsAndWarranty'])->name('returns');
         Route::post('/rma', [SalesController::class, 'storeRma'])->name('rma.store');
         Route::post('/{invoice}/void', [SalesController::class, 'void'])->name('void');
+        Route::post('/{invoice}/return', [SalesController::class, 'storeReturn'])->name('return');
         Route::post('/{invoice}/ar-payment', [SalesController::class, 'arPayment'])->name('ar-payment');
         Route::get('/{invoice}/pdf', [SalesController::class, 'pdf'])->name('pdf');
     });
@@ -84,6 +86,8 @@ Route::middleware('auth')->group(function () {
         Route::post('/', [PurchaseController::class, 'store'])->name('store');
         Route::get('/po', [PurchaseController::class, 'purchaseOrders'])->name('po');
         Route::post('/ap-payment', [PurchaseController::class, 'apPayment'])->name('ap-payment');
+        Route::post('/{invoice}/ap-payment', [PurchaseController::class, 'payInvoice'])->name('invoice-ap-payment');
+        Route::post('/{invoice}/return', [PurchaseController::class, 'storeReturn'])->name('return');
         Route::post('/{invoice}/void', [PurchaseController::class, 'void'])->name('void');
         Route::post('/part-requests/{partRequest}/confirm', [PurchaseController::class, 'confirmPartRequest'])->name('part-requests.confirm');
         Route::post('/part-requests/{partRequest}/approve', [PurchaseController::class, 'approvePartRequest'])->name('part-requests.approve');
@@ -121,6 +125,8 @@ Route::middleware('auth')->group(function () {
     Route::get('/laporan', [ReportController::class, 'index'])->middleware('role:ADMIN_KASIR,SPV,MANAGER,OWNER')->name('reports.index');
     Route::post('/laporan/jurnal-manual', [ReportController::class, 'storeManualJournal'])->middleware('role:MANAGER,OWNER')->name('reports.manual-journal');
     Route::post('/laporan/daily-closing', [ReportController::class, 'dailyClosing'])->middleware('role:MANAGER,OWNER')->name('reports.daily-closing');
+    Route::post('/laporan/accounting-periods/close', [ReportController::class, 'closePeriod'])->middleware('role:MANAGER,OWNER')->name('reports.periods.close');
+    Route::post('/laporan/accounting-periods/{period}/reopen', [ReportController::class, 'reopenPeriod'])->middleware('role:MANAGER,OWNER')->name('reports.periods.reopen');
     Route::get('/laporan/pdf', [ReportController::class, 'pdf'])->middleware('role:OWNER')->name('reports.pdf');
 
     // Pengaturan & Uji Sistem

@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Enums\SyncStatus;
+use App\Models\AccountingPeriod;
 use App\Models\AuditLog;
 use App\Models\CategoryParameterDefinition;
 use App\Models\ChartOfAccount;
@@ -17,19 +18,26 @@ use App\Models\MasterBrand;
 use App\Models\MasterCategory;
 use App\Models\MasterDeviceType;
 use App\Models\PaymentSplit;
+use App\Models\PayrollRecord;
 use App\Models\PurchaseInvoice;
 use App\Models\PurchaseInvoiceItem;
 use App\Models\PurchaseOrder;
 use App\Models\PurchaseOrderItem;
+use App\Models\PurchasePayment;
+use App\Models\PurchaseReturn;
+use App\Models\PurchaseReturnItem;
 use App\Models\RecurringExpenseSchedule;
 use App\Models\SalesInvoice;
 use App\Models\SalesInvoiceItem;
+use App\Models\SalesReturn;
+use App\Models\SalesReturnItem;
 use App\Models\ServiceTicket;
 use App\Models\SparepartUnitQR;
 use App\Models\StockMovement;
 use App\Models\StockOpname;
 use App\Models\StockOpnameLine;
 use App\Models\Supplier;
+use App\Models\SyncWatermark;
 use App\Models\TicketPartRequest;
 use App\Models\TicketPartUsage;
 use App\Models\TicketStatusHistory;
@@ -68,8 +76,13 @@ class InternalSyncService
         'purchase_order_items' => PurchaseOrderItem::class,
         'journal_entries' => JournalEntry::class,
         'journal_lines' => JournalLine::class,
+        'accounting_periods' => AccountingPeriod::class,
+        'payroll_records' => PayrollRecord::class,
         'purchase_invoices' => PurchaseInvoice::class,
         'purchase_invoice_items' => PurchaseInvoiceItem::class,
+        'purchase_payments' => PurchasePayment::class,
+        'purchase_returns' => PurchaseReturn::class,
+        'purchase_return_items' => PurchaseReturnItem::class,
         'sparepart_unit_qrs' => SparepartUnitQR::class,
         'ticket_part_requests' => TicketPartRequest::class,
         'ticket_part_usages' => TicketPartUsage::class,
@@ -78,6 +91,8 @@ class InternalSyncService
         'stock_opname_lines' => StockOpnameLine::class,
         'sales_invoices' => SalesInvoice::class,
         'sales_invoice_items' => SalesInvoiceItem::class,
+        'sales_returns' => SalesReturn::class,
+        'sales_return_items' => SalesReturnItem::class,
         'down_payment_notes' => DownPaymentNote::class,
         'payment_splits' => PaymentSplit::class,
         'recurring_expense_schedules' => RecurringExpenseSchedule::class,
@@ -123,11 +138,36 @@ class InternalSyncService
         ];
     }
 
+    public function updateWatermark(
+        string $peerNode,
+        string $direction,
+        string $status = 'OK',
+        ?string $error = null,
+    ): SyncWatermark {
+        $peer = strtoupper(trim($peerNode)) ?: 'GATEWAY';
+        $now = now();
+        $data = [
+            'last_status' => $status,
+            'last_error' => $error,
+            'last_synced_timestamp' => $this->getLastTimestamp() ?? $now,
+        ];
+        if (strtolower($direction) === 'push') {
+            $data['last_push_at'] = $now;
+        } elseif (strtolower($direction) === 'pull') {
+            $data['last_pull_at'] = $now;
+        }
+
+        return SyncWatermark::query()->updateOrCreate(
+            ['peer_node' => $peer],
+            $data,
+        );
+    }
+
     /**
      * @param  list<array{table: string, id: string, data: array<string, mixed>}>  $records
      * @return array{applied: int, skipped: int, errors: list<string>}
      */
-    public function applyRecords(array $records): array
+    public function applyRecords(array $records, ?string $peerNode = null): array
     {
         $applied = 0;
         $skipped = 0;
@@ -176,6 +216,15 @@ class InternalSyncService
             }
         }
 
+        if ($peerNode !== null) {
+            $this->updateWatermark(
+                peerNode: $peerNode,
+                direction: 'pull',
+                status: empty($errors) ? 'OK' : 'PARTIAL',
+                error: empty($errors) ? null : implode('; ', array_slice($errors, 0, 3)),
+            );
+        }
+
         return [
             'applied' => $applied,
             'skipped' => $skipped,
@@ -186,7 +235,7 @@ class InternalSyncService
     /**
      * @param  list<string>  $ids
      */
-    public function markSynced(array $ids): int
+    public function markSynced(array $ids, ?string $peerNode = null): int
     {
         $now = now()->toDateTimeString();
         $marked = 0;
@@ -207,6 +256,10 @@ class InternalSyncService
                     'synced_at' => $now,
                 ]);
             $marked += $updated;
+        }
+
+        if ($peerNode !== null) {
+            $this->updateWatermark(peerNode: $peerNode, direction: 'push', status: 'OK');
         }
 
         return $marked;

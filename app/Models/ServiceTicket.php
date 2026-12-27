@@ -68,6 +68,16 @@ class ServiceTicket extends Model
         return $this->belongsTo(MasterBrand::class, 'brand_id');
     }
 
+    public function parentSalesInvoice(): BelongsTo
+    {
+        return $this->belongsTo(SalesInvoice::class, 'parent_sales_invoice_id');
+    }
+
+    public function interruptedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'interrupted_by_id');
+    }
+
     public function statusHistories(): HasMany
     {
         return $this->hasMany(TicketStatusHistory::class, 'ticket_id')->orderBy('changed_at');

@@ -7,6 +7,22 @@
 <div x-data="{
     showNew: {{ $openNew ? 'true' : 'false' }},
     unitLeft: null,
+    directOrder: false,
+    orderItemId: '',
+    orderPartName: '',
+    orderPartQty: 1,
+    spareparts: @js($spareparts->map(fn($s) => [
+        'id' => $s->id,
+        'name' => $s->standardized_name,
+        'stock' => (int) $s->stock_available,
+        'price' => (float) $s->default_sell_price,
+    ])->values()),
+    onOrderItemChange() {
+        const found = this.spareparts.find(s => s.id === this.orderItemId);
+        if (found) {
+            this.orderPartName = found.name;
+        }
+    },
     durValue: '',
     durUnit: '',
     estMode: 'global',
@@ -316,22 +332,59 @@
                     </div>
                 </div>
 
-                {{-- Status Penitipan Unit --}}
-                <div class="rounded-lg border border-amber-200 bg-amber-50 p-3">
-                    <label class="mb-2 block font-semibold text-amber-950">Apakah unit ditinggal di toko? *</label>
+                {{-- Status Penitipan Unit & Order Part Langsung --}}
+                <div class="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-2.5">
+                    <label class="block font-semibold text-amber-950">Apakah unit ditinggal di toko? *</label>
                     <div class="flex flex-wrap gap-4">
                         <label class="flex items-center gap-1.5 cursor-pointer">
                             <input type="radio" name="unit_left_at_shop" value="1" required @change="unitLeft = true">
                             <span>Ya, unit ditinggal (masuk antrean teknisi)</span>
                         </label>
                         <label class="flex items-center gap-1.5 cursor-pointer">
-                            <input type="radio" name="unit_left_at_shop" value="0" required @change="unitLeft = false">
+                            <input type="radio" name="unit_left_at_shop" value="0" required @change="unitLeft = false; directOrder = true">
                             <span>Tidak, dibawa pulang (Order Indent Part + DP)</span>
                         </label>
                     </div>
-                    <div x-show="unitLeft === false" style="display:none;" class="mt-2">
-                        <input type="text" name="indent_part_name" placeholder="Nama part yang di-order (mis. Keyboard Asus X441 / LCD 14 FHD)"
-                               class="w-full rounded-lg border border-amber-300 bg-white px-3 py-2">
+
+                    <label class="flex items-center gap-2 border-t border-amber-200/80 pt-2 cursor-pointer font-medium text-amber-950">
+                        <input type="checkbox" name="direct_part_order" value="1" x-model="directOrder" class="rounded border-amber-400">
+                        <span>Langsung ajukan Order Part sekarang (kerusakan sudah jelas, mis. LCD pecah / Keyboard / Baterai)</span>
+                    </label>
+
+                    <div x-show="directOrder" style="display:none;" class="rounded-lg border border-amber-300 bg-white p-3 space-y-2.5">
+                        <div class="text-[11px] font-bold text-amber-900">Order Part Langsung (Masuk Antrean Pembelian / PO)</div>
+                        <div class="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                            <div class="sm:col-span-4">
+                                <label class="mb-0.5 block text-[10px] font-semibold text-slate-600">Pilih dari Katalog Sparepart (Opsional)</label>
+                                <select name="indent_part_item_id" x-model="orderItemId" @change="onOrderItemChange()" class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5">
+                                    <option value="">-- Ketik Manual Part Baru --</option>
+                                    <template x-for="sp in spareparts" :key="sp.id">
+                                        <option :value="sp.id" x-text="sp.name + ' (Stok: ' + sp.stock + ')'"></option>
+                                    </template>
+                                </select>
+                            </div>
+                            <div class="sm:col-span-4">
+                                <label class="mb-0.5 block text-[10px] font-semibold text-slate-600">Nama / Spesifikasi Part yang Di-Order *</label>
+                                <input type="text" name="indent_part_name" x-model="orderPartName" :required="directOrder"
+                                       placeholder="Mis. LCD 14 Slim 30 Pin Asus X441"
+                                       class="w-full rounded-lg border border-amber-300 bg-white px-2.5 py-1.5">
+                            </div>
+                            <div class="sm:col-span-1">
+                                <label class="mb-0.5 block text-[10px] font-semibold text-slate-600">Qty *</label>
+                                <input type="number" name="indent_part_qty" x-model="orderPartQty" min="1" :required="directOrder"
+                                       class="w-full rounded-lg border border-slate-300 px-2 py-1.5">
+                            </div>
+                            <div class="sm:col-span-3">
+                                <label class="mb-0.5 block text-[10px] font-semibold text-slate-600">Pembebanan Biaya</label>
+                                <select name="cost_bearer" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5">
+                                    <option value="">-- Default (Pelanggan) --</option>
+                                    @foreach (\App\Enums\PartCostBearer::cases() as $cb)
+                                        <option value="{{ $cb->value }}">{{ $cb->shortLabel() }}</option>
+                                    @endforeach
+                                </select>
+                            </div>
+                        </div>
+                        <p class="text-[10px] text-slate-500">Order ini langsung masuk ke menu <strong>Pembelian → Permintaan Part &amp; PO</strong> dengan status <em>Terkonfirmasi Pelanggan</em> tanpa perlu menunggu diagnosa teknisi.</p>
                     </div>
                 </div>
 

@@ -124,6 +124,72 @@
                 @else
                     <p class="text-slate-500">Belum ada sparepart yang dipasang.</p>
                 @endif
+
+                {{-- Order Part / Permintaan PO --}}
+                <div class="border-t border-slate-200 pt-3 space-y-2.5">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h3 class="font-bold text-slate-900">Order Part / Permintaan PO</h3>
+                        <a href="{{ route('purchases.po') }}" class="no-print text-[11px] font-semibold text-blue-600 hover:underline">Buka Antrean Pembelian &amp; PO →</a>
+                    </div>
+
+                    @if ($ticket->partRequests->isNotEmpty())
+                        <div class="space-y-1.5">
+                            @foreach ($ticket->partRequests as $pr)
+                                <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/60 px-3 py-2">
+                                    <div>
+                                        <div class="font-semibold text-slate-900">{{ $pr->standardized_part_name }} <span class="text-slate-500">(Qty: {{ $pr->quantity }})</span></div>
+                                        <div class="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                            @if ($pr->cost_bearer)
+                                                <span class="rounded border px-1.5 py-0.5 text-[9px] font-bold {{ $pr->cost_bearer->badgeClass() }}">{{ $pr->cost_bearer->shortLabel() }}</span>
+                                            @endif
+                                            @if ($pr->purchaseOrder)
+                                                <span class="font-mono text-[10px] text-slate-600">PO: {{ $pr->purchaseOrder->po_number }} ({{ $pr->purchaseOrder->status->value }})</span>
+                                            @endif
+                                        </div>
+                                    </div>
+                                    <span class="rounded-full bg-white border border-amber-300 px-2 py-0.5 text-[10px] font-bold text-amber-900">{{ $pr->status->value }}</span>
+                                </div>
+                            @endforeach
+                        </div>
+                    @else
+                        <p class="text-slate-500">Belum ada order part / permintaan PO untuk unit ini.</p>
+                    @endif
+
+                    @if (!in_array($ticket->status->value, ['SELESAI', 'LUNAS', 'BATAL']))
+                        <form method="POST" action="{{ route('servis.part-order', $ticket->id) }}" class="no-print rounded-lg border border-slate-200 bg-slate-50 p-3 grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                            @csrf
+                            <div class="sm:col-span-3">
+                                <label class="mb-0.5 block text-[10px] font-semibold text-slate-600">Katalog Sparepart</label>
+                                <select name="item_id" class="w-full rounded border border-slate-300 bg-white px-2 py-1.5">
+                                    <option value="">-- Ketik Manual --</option>
+                                    @foreach ($spareparts as $sp)
+                                        <option value="{{ $sp->id }}">{{ $sp->standardized_name }} (Stok: {{ $sp->stock_available }})</option>
+                                    @endforeach
+                                </select>
+                            </div>
+                            <div class="sm:col-span-3">
+                                <label class="mb-0.5 block text-[10px] font-semibold text-slate-600">Nama / Spesifikasi Part</label>
+                                <input type="text" name="part_name" placeholder="Mis. LCD 14 Slim 30 Pin" class="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5">
+                            </div>
+                            <div class="sm:col-span-1">
+                                <label class="mb-0.5 block text-[10px] font-semibold text-slate-600">Qty</label>
+                                <input type="number" name="quantity" value="1" min="1" class="w-full rounded border border-slate-300 bg-white px-2 py-1.5">
+                            </div>
+                            <div class="sm:col-span-3">
+                                <label class="mb-0.5 block text-[10px] font-semibold text-slate-600">Pembebanan Biaya</label>
+                                <select name="cost_bearer" class="w-full rounded border border-slate-300 bg-white px-2 py-1.5">
+                                    <option value="">-- Default (Pelanggan) --</option>
+                                    @foreach (\App\Enums\PartCostBearer::cases() as $cb)
+                                        <option value="{{ $cb->value }}">{{ $cb->shortLabel() }}</option>
+                                    @endforeach
+                                </select>
+                            </div>
+                            <div class="sm:col-span-2">
+                                <button type="submit" class="w-full cursor-pointer rounded bg-amber-600 hover:bg-amber-700 px-2.5 py-1.5 font-semibold text-white">Order Part</button>
+                            </div>
+                        </form>
+                    @endif
+                </div>
             </div>
 
             {{-- Nota DP & Penyelesaian Batal --}}

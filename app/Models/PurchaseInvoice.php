@@ -21,11 +21,19 @@ class PurchaseInvoice extends Model
         return [
             'invoice_type' => PurchaseInvoiceType::class,
             'invoice_date' => 'date',
+            'due_date' => 'date',
+            'payment_terms_days' => 'integer',
             'payment_method' => PaymentMethod::class,
             'status' => DocumentStatus::class,
             'subtotal' => 'decimal:2',
+            'discount_amount' => 'decimal:2',
             'shipping_cost' => 'decimal:2',
+            'is_pkp' => 'boolean',
+            'tax_rate' => 'decimal:2',
+            'tax_amount' => 'decimal:2',
             'total_amount' => 'decimal:2',
+            'paid_amount' => 'decimal:2',
+            'payable_amount' => 'decimal:2',
             'voided_at' => 'datetime',
             'synced_at' => 'datetime',
         ];
@@ -51,6 +59,16 @@ class PurchaseInvoice extends Model
         return $this->hasMany(PurchaseInvoiceItem::class, 'purchase_invoice_id');
     }
 
+    public function payments(): HasMany
+    {
+        return $this->hasMany(PurchasePayment::class, 'purchase_invoice_id')->latest('paid_at');
+    }
+
+    public function returns(): HasMany
+    {
+        return $this->hasMany(PurchaseReturn::class, 'purchase_invoice_id')->latest('return_date');
+    }
+
     public function journalEntry(): BelongsTo
     {
         return $this->belongsTo(JournalEntry::class, 'journal_entry_id');
@@ -64,5 +82,10 @@ class PurchaseInvoice extends Model
     public function creator(): BelongsTo
     {
         return $this->belongsTo(User::class, 'created_by_id');
+    }
+
+    public function voidedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'voided_by_id');
     }
 }

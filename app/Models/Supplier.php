@@ -15,6 +15,7 @@ class Supplier extends Model
     protected function casts(): array
     {
         return [
+            'default_payment_terms_days' => 'integer',
             'is_active' => 'boolean',
             'synced_at' => 'datetime',
         ];

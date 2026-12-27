@@ -66,4 +66,33 @@
             </tbody>
         </table>
     </div>
+
+    @if (isset($duePurchases) && $duePurchases->isNotEmpty())
+        <div class="mt-6 overflow-hidden rounded-xl border border-amber-200 bg-white shadow-xs">
+            <div class="border-b border-amber-100 bg-amber-50 px-4 py-3 text-sm font-bold text-amber-900">
+                Pengingat Utang Pembelian Tempo (Jatuh Tempo ≤ H+3)
+            </div>
+            <table class="min-w-full divide-y divide-slate-100 text-xs">
+                <thead class="bg-slate-50 text-left font-semibold text-slate-600">
+                    <tr><th class="px-4 py-2.5">Faktur</th><th class="px-4 py-2.5">Supplier</th><th class="px-4 py-2.5">Jatuh Tempo</th><th class="px-4 py-2.5 text-right">Sisa Utang</th><th class="px-4 py-2.5 text-right">Aksi</th></tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                    @foreach ($duePurchases as $dp)
+                        @php $isOverdue = $dp->due_date && $dp->due_date->isPast() && ! $dp->due_date->isToday(); @endphp
+                        <tr>
+                            <td class="px-4 py-2 font-mono font-bold">{{ $dp->invoice_number }}</td>
+                            <td class="px-4 py-2">{{ $dp->supplier?->name ?? '-' }}</td>
+                            <td class="px-4 py-2">
+                                <span class="rounded px-2 py-0.5 text-[10px] font-bold {{ $isOverdue ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800' }}">
+                                    {{ $dp->due_date?->format('d M Y') }} {{ $isOverdue ? '(Lewat)' : '' }}
+                                </span>
+                            </td>
+                            <td class="px-4 py-2 text-right font-bold">{{ \App\Support\Money::formatRp($dp->payable_amount) }}</td>
+                            <td class="px-4 py-2 text-right"><a href="{{ route('purchases.index') }}" class="font-semibold text-emerald-700 hover:underline">Bayar Utang</a></td>
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
+        </div>
+    @endif
 @endsection

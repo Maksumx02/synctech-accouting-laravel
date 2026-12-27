@@ -13,7 +13,7 @@
         'EXPENSE' => 'Beban',
     ];
     $arTotal = $arInvoices->reduce(fn ($s, $i) => \App\Support\Money::add($s, $i->receivable_amount), \App\Support\Money::ZERO);
-    $apTotal = $apInvoices->reduce(fn ($s, $i) => \App\Support\Money::add($s, $i->total_amount), \App\Support\Money::ZERO);
+    $apTotal = $apInvoices->reduce(fn ($s, $i) => \App\Support\Money::add($s, $i->payable_amount), \App\Support\Money::ZERO);
 @endphp
 
 @section('content')
@@ -74,6 +74,7 @@
             <button type="button" @click="tab='neraca_saldo'" :class="tab==='neraca_saldo' ? 'bg-white shadow text-slate-900' : 'text-slate-600'" class="cursor-pointer rounded px-3 py-1.5">Neraca Saldo</button>
             <button type="button" @click="tab='buku_besar'" :class="tab==='buku_besar' ? 'bg-white shadow text-slate-900' : 'text-slate-600'" class="cursor-pointer rounded px-3 py-1.5">Buku Besar</button>
             <button type="button" @click="tab='jurnal'" :class="tab==='jurnal' ? 'bg-white shadow text-slate-900' : 'text-slate-600'" class="cursor-pointer rounded px-3 py-1.5">Jurnal Umum</button>
+            <button type="button" @click="tab='periode'" :class="tab==='periode' ? 'bg-white shadow text-slate-900' : 'text-slate-600'" class="cursor-pointer rounded px-3 py-1.5">Tutup Buku Bulanan</button>
         @endif
         @if ($canAudit)
             <button type="button" @click="tab='audit'" :class="tab==='audit' ? 'bg-white shadow text-slate-900' : 'text-slate-600'" class="cursor-pointer rounded px-3 py-1.5">Audit Log</button>
@@ -234,20 +235,20 @@
                 </div>
                 <table class="min-w-full divide-y divide-slate-100">
                     <thead class="bg-slate-50 text-left font-semibold text-slate-600">
-                        <tr><th class="px-4 py-2.5">Faktur Beli</th><th class="px-4 py-2.5">Supplier</th><th class="px-4 py-2.5 text-right">Total Tempo</th></tr>
+                        <tr><th class="px-4 py-2.5">Faktur Beli</th><th class="px-4 py-2.5">Supplier</th><th class="px-4 py-2.5 text-right">Sisa Utang</th></tr>
                     </thead>
                     <tbody class="divide-y divide-slate-100">
                         @forelse ($apInvoices as $ap)
                             <tr>
-                                <td class="px-4 py-2 font-mono font-bold">{{ $ap->invoice_number }}<div class="text-[10px] text-slate-400 font-normal">{{ $ap->invoice_date?->format('d M Y') }}</div></td>
+                                <td class="px-4 py-2 font-mono font-bold">{{ $ap->invoice_number }}<div class="text-[10px] text-slate-400 font-normal">{{ $ap->invoice_date?->format('d M Y') }}@if($ap->due_date) • JT: {{ $ap->due_date->format('d M Y') }}@endif</div></td>
                                 <td class="px-4 py-2">{{ $ap->supplier?->name ?? '-' }}</td>
-                                <td class="px-4 py-2 text-right font-mono font-bold text-rose-700">{{ \App\Support\Money::formatRp($ap->total_amount) }}</td>
+                                <td class="px-4 py-2 text-right font-mono font-bold text-rose-700">{{ \App\Support\Money::formatRp($ap->payable_amount) }}</td>
                             </tr>
                         @empty
-                            <tr><td colspan="3" class="px-4 py-6 text-center text-slate-400">Tidak ada faktur pembelian tempo.</td></tr>
+                            <tr><td colspan="3" class="px-4 py-6 text-center text-slate-400">Tidak ada utang supplier yang belum lunas.</td></tr>
                         @endforelse
                         <tr class="bg-slate-50 font-bold">
-                            <td colspan="2" class="px-4 py-2.5">Total Faktur Pembelian Tempo</td>
+                            <td colspan="2" class="px-4 py-2.5">Total Sisa Utang Supplier</td>
                             <td class="px-4 py-2.5 text-right font-mono text-rose-800">{{ \App\Support\Money::formatRp($apTotal) }}</td>
                         </tr>
                     </tbody>
@@ -281,6 +282,9 @@
                             <tr><td class="px-4 py-2.5">Pendapatan Jasa Servis (4-101)</td><td class="px-4 py-2.5 text-right font-mono">{{ \App\Support\Money::formatRp($grossMargin['service_revenue']) }}</td></tr>
                             <tr><td class="px-4 py-2.5">Pendapatan Penjualan Sparepart (4-102)</td><td class="px-4 py-2.5 text-right font-mono">{{ \App\Support\Money::formatRp($grossMargin['sparepart_revenue']) }}</td></tr>
                             <tr><td class="px-4 py-2.5">Pendapatan Biaya Cek / Batal (4-103)</td><td class="px-4 py-2.5 text-right font-mono">{{ \App\Support\Money::formatRp($grossMargin['check_fee_revenue']) }}</td></tr>
+                            @if ((float) ($grossMargin['sales_return'] ?? 0) > 0)
+                                <tr><td class="px-4 py-2.5 text-rose-700">Retur &amp; Potongan Penjualan (4-104)</td><td class="px-4 py-2.5 text-right font-mono text-rose-700">- {{ \App\Support\Money::formatRp($grossMargin['sales_return']) }}</td></tr>
+                            @endif
                             <tr><td class="px-4 py-2.5 text-rose-700">Beban Pokok Penjualan / HPP</td><td class="px-4 py-2.5 text-right font-mono text-rose-700">- {{ \App\Support\Money::formatRp($grossMargin['total_cogs']) }}</td></tr>
                             <tr class="bg-slate-50 font-bold"><td class="px-4 py-2.5">Margin Kotor</td><td class="px-4 py-2.5 text-right font-mono text-emerald-700">{{ \App\Support\Money::formatRp($grossMargin['gross_profit']) }}</td></tr>
                         </tbody>
@@ -624,6 +628,56 @@
                         <div class="p-6 text-center text-slate-400">Belum ada jurnal diposting.</div>
                     @endforelse
                 </div>
+            </div>
+        </div>
+    @endif
+
+    {{-- TAB 11: Tutup Buku Bulanan (Manager+) --}}
+    @if ($canMargin)
+        <div x-show="tab==='periode'" style="display:none;" class="space-y-4">
+            <div class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+                <div class="text-sm font-bold text-slate-900 mb-2">Kunci Periode Tutup Buku Bulanan</div>
+                <p class="text-[11px] text-slate-500 mb-3">Transaksi dan jurnal pada bulan yang sudah ditutup tidak dapat diposting atau diubah mundur (backdate).</p>
+                <form method="POST" action="{{ route('reports.periods.close') }}" class="flex flex-wrap gap-2 items-center">
+                    @csrf
+                    <input type="month" name="period_ym" required value="{{ now()->subMonth()->format('Y-m') }}" class="rounded border border-slate-300 px-2.5 py-1.5">
+                    <input type="text" name="notes" placeholder="Catatan tutup buku (opsional)..." class="flex-1 min-w-[180px] rounded border border-slate-300 px-2.5 py-1.5">
+                    <button type="submit" class="cursor-pointer rounded bg-amber-600 hover:bg-amber-700 px-4 py-1.5 font-semibold text-white">Tutup Buku Periode</button>
+                </form>
+            </div>
+            <div class="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-xs">
+                <table class="min-w-full divide-y divide-slate-100">
+                    <thead class="bg-slate-50 text-left font-semibold text-slate-600">
+                        <tr><th class="px-4 py-2.5">Periode</th><th class="px-4 py-2.5">Status</th><th class="px-4 py-2.5">Ditutup Oleh</th><th class="px-4 py-2.5">Catatan</th><th class="px-4 py-2.5 text-right">Aksi</th></tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                        @forelse ($accountingPeriods ?? [] as $ap)
+                            <tr>
+                                <td class="px-4 py-2 font-mono font-bold">{{ $ap->period_ym }}</td>
+                                <td class="px-4 py-2">
+                                    @if ($ap->is_closed)
+                                        <span class="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800">Terkunci</span>
+                                    @else
+                                        <span class="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">Terbuka</span>
+                                    @endif
+                                </td>
+                                <td class="px-4 py-2">{{ $ap->closedBy?->full_name ?? '-' }} {{ $ap->closed_at ? '('.$ap->closed_at->format('d M Y').')' : '' }}</td>
+                                <td class="px-4 py-2 text-slate-600">{{ $ap->notes ?? '-' }}</td>
+                                <td class="px-4 py-2 text-right">
+                                    @if ($ap->is_closed)
+                                        <form method="POST" action="{{ route('reports.periods.reopen', $ap->id) }}" onsubmit="const r = prompt('Alasan membuka kembali periode {{ $ap->period_ym }}:'); if (!r) return false; this.reason.value = r;">
+                                            @csrf
+                                            <input type="hidden" name="reason" value="">
+                                            <button type="submit" class="cursor-pointer font-semibold text-blue-600 hover:underline">Buka Kembali</button>
+                                        </form>
+                                    @endif
+                                </td>
+                            </tr>
+                        @empty
+                            <tr><td colspan="5" class="px-4 py-6 text-center text-slate-400">Belum ada periode tutup buku bulanan.</td></tr>
+                        @endforelse
+                    </tbody>
+                </table>
             </div>
         </div>
     @endif

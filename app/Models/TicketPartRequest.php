@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Enums\PartCostBearer;
 use App\Enums\PartRequestStatus;
 use App\Models\Concerns\HasUuidAndSync;
 use Illuminate\Database\Eloquent\Model;
@@ -19,6 +20,7 @@ class TicketPartRequest extends Model
             'locked_params' => 'array',
             'quantity' => 'integer',
             'estimated_sell_price' => 'decimal:2',
+            'cost_bearer' => PartCostBearer::class,
             'status' => PartRequestStatus::class,
             'customer_confirmed_at' => 'datetime',
             'approved_at' => 'datetime',
@@ -59,5 +61,10 @@ class TicketPartRequest extends Model
     public function purchaseOrder(): BelongsTo
     {
         return $this->belongsTo(PurchaseOrder::class, 'purchase_order_id');
+    }
+
+    public function supplier(): BelongsTo
+    {
+        return $this->belongsTo(Supplier::class, 'supplier_id');
     }
 }

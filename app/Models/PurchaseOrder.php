@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Enums\PartCostBearer;
 use App\Enums\PurchaseOrderStatus;
 use App\Models\Concerns\HasUuidAndSync;
 use Illuminate\Database\Eloquent\Model;
@@ -18,8 +19,15 @@ class PurchaseOrder extends Model
     {
         return [
             'status' => PurchaseOrderStatus::class,
+            'expected_arrival_date' => 'date',
+            'cost_bearer' => PartCostBearer::class,
             'synced_at' => 'datetime',
         ];
+    }
+
+    public function partRequest(): BelongsTo
+    {
+        return $this->belongsTo(TicketPartRequest::class, 'ticket_part_request_id');
     }
 
     public function supplier(): BelongsTo

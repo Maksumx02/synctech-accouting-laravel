@@ -65,6 +65,8 @@ class ContactController extends Controller
             'address' => ['nullable', 'string'],
             'is_corporate' => ['nullable', 'boolean'],
             'credit_limit' => ['nullable', 'numeric', 'min:0'],
+            'default_payment_method' => ['nullable', 'in:CASH,BANK_TRANSFER,QRIS,RECEIVABLE_AR'],
+            'default_payment_terms_days' => ['nullable', 'integer', 'min:0', 'max:365'],
             'qris_payload' => ['nullable', 'string'],
             'notes' => ['nullable', 'string'],
         ]);
@@ -79,6 +81,8 @@ class ContactController extends Controller
                 'full_name' => $cust->full_name,
                 'phone' => $cust->phone,
                 'is_corporate' => (bool) $cust->is_corporate,
+                'default_payment_method' => $cust->default_payment_method,
+                'default_payment_terms_days' => (int) ($cust->default_payment_terms_days ?? 0),
             ], 201);
         }
 
@@ -109,6 +113,8 @@ class ContactController extends Controller
             'phone' => ['nullable', 'string', 'max:32'],
             'address' => ['nullable', 'string'],
             'bank_account' => ['nullable', 'string', 'max:120'],
+            'default_payment_method' => ['nullable', 'in:CASH,BANK_TRANSFER,QRIS,CREDIT_AP'],
+            'default_payment_terms_days' => ['nullable', 'integer', 'min:0', 'max:365'],
             'qris_payload' => ['nullable', 'string'],
             'notes' => ['nullable', 'string'],
         ]);
@@ -121,6 +127,8 @@ class ContactController extends Controller
                 'supplier_code' => $sup->supplier_code,
                 'name' => $sup->name,
                 'phone' => $sup->phone,
+                'default_payment_method' => $sup->default_payment_method ?? 'CREDIT_AP',
+                'default_payment_terms_days' => (int) ($sup->default_payment_terms_days ?? 14),
             ], 201);
         }
 

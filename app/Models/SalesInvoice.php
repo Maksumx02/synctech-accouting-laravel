@@ -20,11 +20,16 @@ class SalesInvoice extends Model
             'service_subtotal' => 'decimal:2',
             'parts_subtotal' => 'decimal:2',
             'discount_amount' => 'decimal:2',
+            'is_pkp' => 'boolean',
+            'tax_rate' => 'decimal:2',
+            'tax_amount' => 'decimal:2',
             'grand_total' => 'decimal:2',
             'dp_deducted_amount' => 'decimal:2',
             'net_payable_amount' => 'decimal:2',
             'paid_amount' => 'decimal:2',
             'receivable_amount' => 'decimal:2',
+            'payment_terms_days' => 'integer',
+            'due_date' => 'date',
             'total_hpp' => 'decimal:2',
             'status' => SalesInvoiceStatus::class,
             'voided_at' => 'datetime',
@@ -52,6 +57,11 @@ class SalesInvoice extends Model
         return $this->hasMany(PaymentSplit::class, 'sales_invoice_id');
     }
 
+    public function returns(): HasMany
+    {
+        return $this->hasMany(SalesReturn::class, 'sales_invoice_id')->latest('return_date');
+    }
+
     public function journalEntry(): BelongsTo
     {
         return $this->belongsTo(JournalEntry::class, 'journal_entry_id');
@@ -65,5 +75,10 @@ class SalesInvoice extends Model
     public function creator(): BelongsTo
     {
         return $this->belongsTo(User::class, 'created_by_id');
+    }
+
+    public function voidedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'voided_by_id');
     }
 }

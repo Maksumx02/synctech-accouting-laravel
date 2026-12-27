@@ -58,10 +58,11 @@ class DashboardController extends Controller
 
         $payableQuery = PurchaseInvoice::query()
             ->where('status', DocumentStatus::POSTED->value)
-            ->where('payment_method', PaymentMethod::CREDIT_AP->value);
+            ->whereIn('payment_status', ['UNPAID', 'PARTIAL'])
+            ->where('payable_amount', '>', 0);
 
         $payableCount = (clone $payableQuery)->count();
-        $totalPayable = Money::normalize((clone $payableQuery)->sum('total_amount'));
+        $totalPayable = Money::normalize((clone $payableQuery)->sum('payable_amount'));
 
         $lowStockCount = Item::query()
             ->where('entity_type', ItemEntityType::BARANG_DAGANG->value)

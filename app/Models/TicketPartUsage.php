@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Enums\PartCostBearer;
 use App\Enums\PartUsageStatus;
 use App\Models\Concerns\HasUuidAndSync;
 use Illuminate\Database\Eloquent\Model;
@@ -19,6 +20,7 @@ class TicketPartUsage extends Model
             'quantity' => 'integer',
             'unit_hpp_snapshot' => 'decimal:2',
             'unit_sell_price' => 'decimal:2',
+            'cost_bearer' => PartCostBearer::class,
             'warranty_days' => 'integer',
             'usage_status' => PartUsageStatus::class,
             'reserved_at' => 'datetime',
@@ -50,5 +52,10 @@ class TicketPartUsage extends Model
     public function unreservedBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'unreserved_by_id');
+    }
+
+    public function deductedPayrollRecord(): BelongsTo
+    {
+        return $this->belongsTo(PayrollRecord::class, 'deducted_payroll_record_id');
     }
 }

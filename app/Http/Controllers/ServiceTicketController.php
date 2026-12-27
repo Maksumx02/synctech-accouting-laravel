@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Enums\ItemEntityType;
 use App\Enums\PaymentMethod;
 use App\Enums\TicketStatus;
 use App\Models\AppSetting;
@@ -9,6 +10,7 @@ use App\Models\AuditLog;
 use App\Models\ChartOfAccount;
 use App\Models\Customer;
 use App\Models\CustomerDevice;
+use App\Models\Item;
 use App\Models\MasterBrand;
 use App\Models\MasterDeviceType;
 use App\Models\ServiceTicket;
@@ -58,6 +60,11 @@ class ServiceTicketController extends Controller
         $brands = MasterBrand::query()->where('is_active', true)->orderBy('name')->get();
         $deviceTypes = MasterDeviceType::query()->where('is_active', true)->orderBy('name')->get();
         $cashAccounts = ChartOfAccount::query()->where('is_cash_or_bank', true)->where('is_active', true)->orderBy('code')->get();
+        $spareparts = Item::query()
+            ->where('entity_type', ItemEntityType::BARANG_DAGANG->value)
+            ->where('is_active', true)
+            ->orderBy('standardized_name')
+            ->get();
 
         $previewTicketNo = $codes->ticketNumber();
         $previewDeviceCode = $codes->deviceCode();
@@ -65,7 +72,7 @@ class ServiceTicketController extends Controller
 
         return view('servis.index', compact(
             'tickets', 'q', 'statusFilter', 'customers', 'devices', 'brands', 'deviceTypes',
-            'cashAccounts', 'previewTicketNo', 'previewDeviceCode', 'openNew'
+            'cashAccounts', 'spareparts', 'previewTicketNo', 'previewDeviceCode', 'openNew'
         ));
     }
 
@@ -108,7 +115,11 @@ class ServiceTicketController extends Controller
             'initial_complaint' => ['required', 'string'],
             'physical_condition_notes' => ['nullable', 'string'],
             'unit_left_at_shop' => ['required', 'boolean'],
+            'direct_part_order' => ['nullable', 'boolean'],
+            'indent_part_item_id' => ['nullable', 'uuid'],
             'indent_part_name' => ['nullable', 'string', 'max:160'],
+            'indent_part_qty' => ['nullable', 'integer', 'min:1'],
+            'cost_bearer' => ['nullable', 'in:CUSTOMER,WARRANTY_SHOP,SHOP_INTERNAL,TECHNICIAN_DEDUCTION'],
             'duration_value' => ['nullable', 'integer', 'min:1'],
             'duration_unit' => ['nullable', 'in:Jam,Hari,Minggu,Bulan'],
             'estimated_service_fee' => ['nullable', 'numeric', 'min:0'],
@@ -157,7 +168,11 @@ class ServiceTicketController extends Controller
             'initial_complaint' => $data['initial_complaint'],
             'physical_condition_notes' => $data['physical_condition_notes'] ?? null,
             'unit_left_at_shop' => (bool) $data['unit_left_at_shop'],
+            'direct_part_order' => (bool) ($data['direct_part_order'] ?? false),
+            'indent_part_item_id' => $data['indent_part_item_id'] ?? null,
             'indent_part_name' => $data['indent_part_name'] ?? null,
+            'indent_part_qty' => $data['indent_part_qty'] ?? 1,
+            'cost_bearer' => $data['cost_bearer'] ?? null,
             'estimated_duration' => $estDuration,
             'estimated_service_fee' => $data['estimated_service_fee'] ?? 0,
             'estimated_part_cost' => $data['estimated_part_cost'] ?? 0,
@@ -191,13 +206,18 @@ class ServiceTicketController extends Controller
     {
         $ticket->load([
             'customer', 'brand', 'device', 'deviceType', 'receivedBy', 'technician',
-            'partRequests', 'partUsages.item', 'downPaymentNotes', 'salesInvoices',
+            'partRequests.purchaseOrder', 'partUsages.item', 'downPaymentNotes', 'salesInvoices',
         ]);
 
         $history = $tickets->listStatusHistory($ticket->id);
         $whatsapp = $tickets->buildWhatsAppLink($ticket->id);
         $publicUrl = $qr->buildPublicTrackingUrl($ticket->public_qr_token);
         $cashAccounts = ChartOfAccount::query()->where('is_cash_or_bank', true)->where('is_active', true)->orderBy('code')->get();
+        $spareparts = Item::query()
+            ->where('entity_type', ItemEntityType::BARANG_DAGANG->value)
+            ->where('is_active', true)
+            ->orderBy('standardized_name')
+            ->get();
 
         $deviceHistory = $ticket->device_id
             ? ServiceTicket::query()
@@ -229,8 +249,23 @@ class ServiceTicketController extends Controller
         }
 
         return view('servis.show', compact(
-            'ticket', 'history', 'whatsapp', 'publicUrl', 'cashAccounts', 'deviceHistory', 'canViewAuditLog', 'auditLogs'
+            'ticket', 'history', 'whatsapp', 'publicUrl', 'cashAccounts', 'spareparts', 'deviceHistory', 'canViewAuditLog', 'auditLogs'
         ));
+    }
+
+    public function storePartOrder(Request $request, ServiceTicket $ticket, ServiceTicketManager $tickets): RedirectResponse
+    {
+        $data = $request->validate([
+            'item_id' => ['nullable', 'uuid'],
+            'part_name' => ['nullable', 'string', 'max:160'],
+            'quantity' => ['nullable', 'integer', 'min:1'],
+            'estimated_sell_price' => ['nullable', 'numeric', 'min:0'],
+            'cost_bearer' => ['nullable', 'in:CUSTOMER,WARRANTY_SHOP,SHOP_INTERNAL,TECHNICIAN_DEDUCTION'],
+        ]);
+
+        $req = $tickets->createDirectPartOrder($ticket->id, $data, $request->user());
+
+        return back()->with('status', "Order part '{$req->standardized_part_name}' (Qty {$req->quantity}) berhasil diajukan ke antrean Pembelian / PO.");
     }
 
     public function markUnitArrived(Request $request, ServiceTicket $ticket, ServiceTicketManager $tickets): RedirectResponse
@@ -290,7 +325,7 @@ class ServiceTicketController extends Controller
 
     public function pdf(Request $request, ServiceTicket $ticket, QRCodeService $qr, FormTemplateService $forms): Response
     {
-        $ticket->load(['customer', 'brand', 'device', 'deviceType', 'receivedBy', 'downPaymentNotes']);
+        $ticket->load(['customer', 'brand', 'device', 'deviceType', 'receivedBy', 'downPaymentNotes', 'partRequests']);
         $company = $forms->getCompanyProfile();
         $template = $forms->getActiveTemplate('service_receipt', $request->query('template_id'));
         $logoBase64 = $forms->imageToBase64($company['logo_path'] ?? null);

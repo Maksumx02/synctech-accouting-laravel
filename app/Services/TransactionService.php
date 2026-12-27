@@ -2,10 +2,14 @@
 
 namespace App\Services;
 
+use App\Enums\AccountType;
 use App\Enums\DocumentStatus;
 use App\Enums\DPStatus;
 use App\Enums\ItemEntityType;
 use App\Enums\JournalReferenceType;
+use App\Enums\NormalBalance;
+use App\Enums\PartCostBearer;
+use App\Enums\PartRequestStatus;
 use App\Enums\PartUsageStatus;
 use App\Enums\PaymentMethod;
 use App\Enums\PurchaseInvoiceType;
@@ -29,12 +33,18 @@ use App\Models\PaymentSplit;
 use App\Models\PurchaseInvoice;
 use App\Models\PurchaseInvoiceItem;
 use App\Models\PurchaseOrder;
+use App\Models\PurchasePayment;
+use App\Models\PurchaseReturn;
+use App\Models\PurchaseReturnItem;
 use App\Models\RecurringExpenseSchedule;
 use App\Models\SalesInvoice;
 use App\Models\SalesInvoiceItem;
+use App\Models\SalesReturn;
+use App\Models\SalesReturnItem;
 use App\Models\ServiceTicket;
 use App\Models\SparepartUnitQR;
 use App\Models\Supplier;
+use App\Models\TicketPartRequest;
 use App\Models\TicketPartUsage;
 use App\Models\TicketStatusHistory;
 use App\Models\User;
@@ -115,9 +125,62 @@ class TransactionService
                 $subtotal = Money::add($subtotal, $lineSub);
             }
 
+            $discount = Money::normalize($data['discount_amount'] ?? 0);
+            if (Money::compare($discount, $subtotal) > 0) {
+                throw new DomainException('Diskon pembelian tidak boleh melebihi subtotal barang.');
+            }
+            $netSubtotal = Money::sub($subtotal, $discount);
             $shipping = Money::normalize($data['shipping_cost'] ?? 0);
+            $discAllocations = InventoryService::allocateShippingProportionally($lineSubtotals, $quantities, $discount);
             $allocations = InventoryService::allocateShippingProportionally($lineSubtotals, $quantities, $shipping);
-            $totalAmount = Money::add($subtotal, $shipping);
+            $invOrExpTotal = Money::add($netSubtotal, $shipping);
+
+            $isPkp = ! empty($data['is_pkp']);
+            $taxRate = $isPkp ? '11.00' : '0.00';
+            $taxAmount = $isPkp
+                ? Money::normalize(round(((float) $netSubtotal) * 0.11, 2))
+                : Money::ZERO;
+            $totalAmount = Money::add($invOrExpTotal, $taxAmount);
+
+            $supplier = ! empty($data['supplier_id']) ? Supplier::query()->find($data['supplier_id']) : null;
+            $termsDays = 0;
+            $dueDate = null;
+            if ($paymentMethod === PaymentMethod::CREDIT_AP) {
+                $termsDays = array_key_exists('payment_terms_days', $data) && $data['payment_terms_days'] !== '' && $data['payment_terms_days'] !== null
+                    ? max(0, (int) $data['payment_terms_days'])
+                    : max(0, (int) ($supplier?->default_payment_terms_days ?? 14));
+                $dueDate = ! empty($data['due_date'])
+                    ? Carbon::parse($data['due_date'])->toDateString()
+                    : Carbon::parse($invDate)->addDays($termsDays)->toDateString();
+            }
+
+            $paidNowAmount = Money::ZERO;
+            $payableAmount = Money::ZERO;
+            $paidNowAcct = null;
+            $paymentStatus = 'PAID';
+
+            if ($paymentMethod === PaymentMethod::CREDIT_AP) {
+                $paidNowAmount = Money::min($totalAmount, Money::normalize($data['paid_now_amount'] ?? 0));
+                $payableAmount = Money::sub($totalAmount, $paidNowAmount);
+                if (Money::isPositive($paidNowAmount)) {
+                    $paidNowMethod = PaymentMethod::tryFrom((string) ($data['paid_now_method'] ?? 'CASH')) ?? PaymentMethod::CASH;
+                    if ($paidNowMethod === PaymentMethod::CREDIT_AP || $paidNowMethod === PaymentMethod::RECEIVABLE_AR) {
+                        $paidNowMethod = PaymentMethod::CASH;
+                    }
+                    $paidNowAcct = $this->ledger->resolvePaymentAccount($paidNowMethod, $data['paid_now_account_id'] ?? null);
+                }
+                if (Money::isZero($payableAmount)) {
+                    $paymentStatus = 'PAID';
+                } elseif (Money::isPositive($paidNowAmount)) {
+                    $paymentStatus = 'PARTIAL';
+                } else {
+                    $paymentStatus = 'UNPAID';
+                }
+            } else {
+                $paidNowAmount = $totalAmount;
+                $payableAmount = Money::ZERO;
+                $paymentStatus = 'PAID';
+            }
 
             $invNo = ! empty($data['invoice_number'])
                 ? trim((string) $data['invoice_number'])
@@ -131,14 +194,23 @@ class TransactionService
                 'invoice_number' => $invNo,
                 'supplier_invoice_ref' => $data['supplier_invoice_ref'] ?? null,
                 'invoice_type' => $invoiceType,
-                'supplier_id' => $data['supplier_id'] ?? null,
+                'supplier_id' => $supplier?->id,
                 'purchase_order_id' => $data['purchase_order_id'] ?? null,
                 'invoice_date' => $invDate,
                 'payment_method' => $paymentMethod,
+                'payment_terms_days' => $termsDays,
+                'due_date' => $dueDate,
                 'credit_account_id' => $creditAcct->id,
                 'subtotal' => $subtotal,
+                'discount_amount' => $discount,
                 'shipping_cost' => $shipping,
+                'is_pkp' => $isPkp,
+                'tax_rate' => $taxRate,
+                'tax_amount' => $taxAmount,
                 'total_amount' => $totalAmount,
+                'paid_amount' => $paidNowAmount,
+                'payable_amount' => $payableAmount,
+                'payment_status' => $paymentStatus,
                 'status' => DocumentStatus::POSTED,
                 'notes' => $data['notes'] ?? null,
                 'created_by_id' => $actor->id,
@@ -159,8 +231,10 @@ class TransactionService
                 /** @var Item $item */
                 $item = $entry['item'];
                 $qty = $entry['quantity'];
+                $allocDisc = $discAllocations[$idx];
                 $allocShip = $allocations[$idx];
-                $lineTotal = Money::add($lineSubtotals[$idx], $allocShip);
+                $lineNetBeforeShip = Money::sub($lineSubtotals[$idx], $allocDisc);
+                $lineTotal = Money::add($lineNetBeforeShip, $allocShip);
                 $effUnitHpp = Money::div($lineTotal, (string) $qty);
 
                 $expAcctFinal = null;
@@ -247,20 +321,195 @@ class TransactionService
                 }
             }
 
+            $isSplitAp = $paymentMethod === PaymentMethod::CREDIT_AP
+                && $paidNowAcct !== null
+                && Money::isPositive($paidNowAmount)
+                && Money::isPositive($payableAmount);
+            $effectiveCreditAcct = ($paymentMethod === PaymentMethod::CREDIT_AP && Money::isZero($payableAmount) && $paidNowAcct)
+                ? $paidNowAcct
+                : ($isSplitAp ? $paidNowAcct : $creditAcct);
+
             $journal = $invoiceType === PurchaseInvoiceType::SPAREPART_INVENTORY
-                ? $this->ledger->postPurchaseSparepart($inv->id, $inv->invoice_number, $totalAmount, $creditAcct, $actor, $invDate)
-                : $this->ledger->postPurchaseOperational($inv->id, $inv->invoice_number, $expenseDebits, $creditAcct, $actor, $invDate);
+                ? $this->ledger->postPurchaseSparepart(
+                    invoiceId: $inv->id,
+                    invoiceNumber: $inv->invoice_number,
+                    totalInventoryCost: $invOrExpTotal,
+                    creditAccount: $effectiveCreditAcct,
+                    actor: $actor,
+                    entryDate: $invDate,
+                    taxAmount: $taxAmount,
+                    payableAccount: $isSplitAp ? $creditAcct : null,
+                    paidNowAmount: $isSplitAp ? $paidNowAmount : 0,
+                    payableAmount: $isSplitAp ? $payableAmount : 0,
+                )
+                : $this->ledger->postPurchaseOperational(
+                    invoiceId: $inv->id,
+                    invoiceNumber: $inv->invoice_number,
+                    expenseDebits: $expenseDebits,
+                    creditAccount: $effectiveCreditAcct,
+                    actor: $actor,
+                    entryDate: $invDate,
+                    taxAmount: $taxAmount,
+                    payableAccount: $isSplitAp ? $creditAcct : null,
+                    paidNowAmount: $isSplitAp ? $paidNowAmount : 0,
+                    payableAmount: $isSplitAp ? $payableAmount : 0,
+                );
 
             $inv->update(['journal_entry_id' => $journal->id]);
+
+            if (Money::isPositive($paidNowAmount)) {
+                $initialMethod = $paymentMethod === PaymentMethod::CREDIT_AP
+                    ? (PaymentMethod::tryFrom((string) ($data['paid_now_method'] ?? 'CASH')) ?? PaymentMethod::CASH)
+                    : $paymentMethod;
+                if ($initialMethod === PaymentMethod::CREDIT_AP || $initialMethod === PaymentMethod::RECEIVABLE_AR) {
+                    $initialMethod = PaymentMethod::CASH;
+                }
+                PurchasePayment::query()->create([
+                    'purchase_invoice_id' => $inv->id,
+                    'payment_method' => $initialMethod,
+                    'account_id' => $effectiveCreditAcct->id,
+                    'amount' => $paidNowAmount,
+                    'reference_number' => $data['payment_reference'] ?? ($data['supplier_invoice_ref'] ?? null),
+                    'paid_at' => now(),
+                    'paid_by_id' => $actor->id,
+                    'journal_entry_id' => $journal->id,
+                    'notes' => $isSplitAp ? "DP awal faktur {$inv->invoice_number}" : "Pembayaran awal faktur {$inv->invoice_number}",
+                    'node_origin' => $node,
+                    'sync_status' => SyncStatus::PENDING->value,
+                ]);
+            }
 
             if (! empty($data['purchase_order_id'])) {
                 PurchaseOrder::query()->whereKey($data['purchase_order_id'])->update([
                     'status' => PurchaseOrderStatus::RECEIVED->value,
                     'sync_status' => SyncStatus::PENDING->value,
                 ]);
+
+                $linkedReqs = TicketPartRequest::query()
+                    ->where('purchase_order_id', $data['purchase_order_id'])
+                    ->get();
+
+                foreach ($linkedReqs as $linkedReq) {
+                    $linkedReq->update([
+                        'status' => PartRequestStatus::RECEIVED->value,
+                        'sync_status' => SyncStatus::PENDING->value,
+                    ]);
+
+                    $linkedTicket = ServiceTicket::query()->find($linkedReq->ticket_id);
+                    if (
+                        $linkedTicket
+                        && $linkedTicket->unit_left_at_shop
+                        && $linkedTicket->status === TicketStatus::MENUNGGU_PART
+                        && $linkedTicket->technician_id === null
+                    ) {
+                        $linkedTicket->update([
+                            'status' => TicketStatus::MASUK->value,
+                            'sync_status' => SyncStatus::PENDING->value,
+                        ]);
+                        TicketStatusHistory::query()->create([
+                            'ticket_id' => $linkedTicket->id,
+                            'from_status' => TicketStatus::MENUNGGU_PART->value,
+                            'to_status' => TicketStatus::MASUK->value,
+                            'changed_by_id' => $actor->id,
+                            'notes' => 'Part PO telah tiba di toko, siap dikerjakan teknisi',
+                            'changed_at' => now(),
+                            'node_origin' => $node,
+                            'sync_status' => SyncStatus::PENDING->value,
+                        ]);
+                    }
+                }
             }
 
             return $inv->fresh(['items', 'journalEntry']);
+        });
+    }
+
+    /**
+     * Pembayaran hutang supplier (AP) yang terikat langsung ke 1 faktur pembelian.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    public function payPurchaseInvoice(string $purchaseInvoiceId, array $data, User $actor): PurchaseInvoice
+    {
+        $inv = PurchaseInvoice::query()->with('supplier')->find($purchaseInvoiceId);
+        if (! $inv) {
+            throw new NotFoundDomainException('Faktur Pembelian tidak ditemukan.');
+        }
+        if ($inv->status === DocumentStatus::VOIDED) {
+            throw new DomainException('Faktur Pembelian sudah di-void.');
+        }
+        $remaining = Money::normalize($inv->payable_amount);
+        if (! Money::isPositive($remaining)) {
+            throw new DomainException("Faktur {$inv->invoice_number} sudah lunas.");
+        }
+
+        $amt = Money::normalize($data['amount'] ?? 0);
+        if (! Money::isPositive($amt)) {
+            throw new DomainException('Nominal pembayaran hutang harus lebih dari Rp 0.');
+        }
+        if (Money::compare($amt, $remaining) > 0) {
+            throw new DomainException("Nominal bayar ({$amt}) melebihi sisa hutang faktur ({$remaining}).");
+        }
+
+        $method = $data['payment_method'] instanceof PaymentMethod
+            ? $data['payment_method']
+            : PaymentMethod::from((string) ($data['payment_method'] ?? 'CASH'));
+        if ($method === PaymentMethod::CREDIT_AP || $method === PaymentMethod::RECEIVABLE_AR) {
+            throw new DomainException('Metode pelunasan hutang harus Kas, Transfer Bank, atau QRIS.');
+        }
+
+        return DB::transaction(function () use ($inv, $amt, $remaining, $method, $data, $actor): PurchaseInvoice {
+            $apAcct = $this->ledger->getAccountByCode('2-101');
+            $cashAcct = $this->ledger->resolvePaymentAccount($method, $data['account_id'] ?? null);
+            $supplierName = $inv->supplier?->name ?? 'Supplier';
+            $notes = trim((string) ($data['notes'] ?? ''));
+            $desc = "Pembayaran Hutang {$inv->invoice_number} ({$supplierName})".($notes !== '' ? " — {$notes}" : '');
+
+            $journal = $this->ledger->createBalancedJournal(
+                entryDate: now()->toDateString(),
+                description: $desc,
+                referenceType: JournalReferenceType::AP_PAYMENT,
+                referenceId: $inv->id,
+                lines: [
+                    ['account' => $apAcct, 'debit' => $amt, 'credit' => Money::ZERO, 'memo' => "Pelunasan AP {$inv->invoice_number}"],
+                    ['account' => $cashAcct, 'debit' => Money::ZERO, 'credit' => $amt, 'memo' => "{$method->value} {$inv->invoice_number}"],
+                ],
+                createdBy: $actor,
+            );
+
+            PurchasePayment::query()->create([
+                'purchase_invoice_id' => $inv->id,
+                'payment_method' => $method,
+                'account_id' => $cashAcct->id,
+                'amount' => $amt,
+                'reference_number' => ! empty($data['reference_number']) ? trim((string) $data['reference_number']) : null,
+                'paid_at' => now(),
+                'paid_by_id' => $actor->id,
+                'journal_entry_id' => $journal->id,
+                'notes' => $notes !== '' ? $notes : null,
+                'node_origin' => config('synchtech.node_origin', 'PC'),
+                'sync_status' => SyncStatus::PENDING->value,
+            ]);
+
+            $newPaid = Money::add($inv->paid_amount, $amt);
+            $newPayable = Money::sub($remaining, $amt);
+            $newStatus = Money::isZero($newPayable) ? 'PAID' : 'PARTIAL';
+
+            $inv->update([
+                'paid_amount' => $newPaid,
+                'payable_amount' => $newPayable,
+                'payment_status' => $newStatus,
+                'sync_status' => SyncStatus::PENDING->value,
+            ]);
+
+            $this->audit->log($actor, 'AP_INVOICE_PAYMENT', 'purchase_invoices', $inv->id, afterData: [
+                'invoice_number' => $inv->invoice_number,
+                'paid_now' => $amt,
+                'payable_remaining' => $newPayable,
+                'payment_status' => $newStatus,
+            ]);
+
+            return $inv->fresh(['supplier', 'items', 'payments']);
         });
     }
 
@@ -303,6 +552,8 @@ class TransactionService
 
             $inv->update([
                 'status' => DocumentStatus::VOIDED,
+                'payment_status' => 'VOIDED',
+                'payable_amount' => Money::ZERO,
                 'void_reason' => trim($reason),
                 'voided_by_id' => $actor->id,
                 'voided_at' => now(),
@@ -563,7 +814,13 @@ class TransactionService
             if (Money::compare($discount, $grossTotal) > 0) {
                 throw new DomainException('Diskon tidak boleh melebihi total tagihan.');
             }
-            $grandTotal = Money::sub($grossTotal, $discount);
+            $netBeforeTax = Money::sub($grossTotal, $discount);
+            $isPkp = ! empty($data['is_pkp']);
+            $taxRate = $isPkp ? '11.00' : '0.00';
+            $taxAmount = $isPkp
+                ? Money::normalize(round(((float) $netBeforeTax) * 0.11, 2))
+                : Money::ZERO;
+            $grandTotal = Money::add($netBeforeTax, $taxAmount);
 
             // Alokasi diskon deterministik: jasa -> sparepart -> jasa cek
             $remDisc = $discount;
@@ -644,6 +901,17 @@ class TransactionService
                 throw new ConflictException("Nomor Faktur Penjualan '{$salesNo}' sudah digunakan.");
             }
 
+            $salesTermsDays = 0;
+            $salesDueDate = null;
+            if (Money::isPositive($receivableAmount)) {
+                $salesTermsDays = array_key_exists('payment_terms_days', $data) && $data['payment_terms_days'] !== '' && $data['payment_terms_days'] !== null
+                    ? max(0, (int) $data['payment_terms_days'])
+                    : max(0, (int) ($customer->default_payment_terms_days ?? 0));
+                $salesDueDate = ! empty($data['due_date'])
+                    ? Carbon::parse($data['due_date'])->toDateString()
+                    : ($salesTermsDays > 0 ? Carbon::parse($today)->addDays($salesTermsDays)->toDateString() : null);
+            }
+
             $salesInv = SalesInvoice::query()->create([
                 'invoice_number' => $salesNo,
                 'ticket_id' => $ticket?->id,
@@ -652,11 +920,16 @@ class TransactionService
                 'service_subtotal' => $serviceSub,
                 'parts_subtotal' => $partsSub,
                 'discount_amount' => $discount,
+                'is_pkp' => $isPkp,
+                'tax_rate' => $taxRate,
+                'tax_amount' => $taxAmount,
                 'grand_total' => $grandTotal,
                 'dp_deducted_amount' => $dpDeducted,
                 'net_payable_amount' => $netPayable,
                 'paid_amount' => $paidAmount,
                 'receivable_amount' => $receivableAmount,
+                'payment_terms_days' => $salesTermsDays,
+                'due_date' => $salesDueDate,
                 'total_hpp' => $totalHpp,
                 'interruption_reason_snapshot' => ($ticket && $ticket->is_interrupted_finish) ? $ticket->interruption_reason : null,
                 'status' => $invStatus,
@@ -759,6 +1032,32 @@ class TransactionService
             }
 
             if (Money::isPositive($grandTotal) || Money::isPositive($totalHpp)) {
+                $hppDebits = [];
+                foreach ($linesData as $line) {
+                    $lineHpp = Money::mul($line['unit_hpp'], (string) $line['quantity']);
+                    if (! Money::isPositive($lineHpp)) {
+                        continue;
+                    }
+                    /** @var TicketPartUsage|null $usageObj */
+                    $usageObj = $line['_usage'] ?? null;
+                    $bearer = $usageObj?->cost_bearer ?? PartCostBearer::CUSTOMER;
+                    if ($bearer === PartCostBearer::WARRANTY_SHOP) {
+                        $acct = $this->ledger->ensureStandardAccount('5-102', 'Beban Garansi Servis (RMA)', AccountType::COGS, NormalBalance::DEBIT);
+                        $memo = "Garansi RMA {$salesInv->invoice_number}: {$line['description']}";
+                    } elseif ($bearer === PartCostBearer::SHOP_INTERNAL) {
+                        $acct = $this->ledger->ensureStandardAccount('6-106', 'Beban Kerusakan & Selisih Servis', AccountType::EXPENSE, NormalBalance::DEBIT);
+                        $memo = "Tanggungan toko {$salesInv->invoice_number}: {$line['description']}";
+                    } elseif ($bearer === PartCostBearer::TECHNICIAN_DEDUCTION) {
+                        $acct = $this->ledger->ensureStandardAccount('1-202', 'Piutang Karyawan (Potongan Part)', AccountType::ASSET, NormalBalance::DEBIT);
+                        $techName = $ticket?->technician?->full_name ?? 'Teknisi';
+                        $memo = "Potongan {$techName} ({$ticket?->ticket_number}): {$line['description']}";
+                    } else {
+                        $acct = $this->ledger->getAccountByCode('5-101');
+                        $memo = "HPP {$salesInv->invoice_number}: {$line['description']}";
+                    }
+                    $hppDebits[] = ['account' => $acct, 'amount' => $lineHpp, 'memo' => $memo];
+                }
+
                 $journal = $this->ledger->postSalesInvoice(
                     invoiceId: $salesInv->id,
                     invoiceNumber: $salesInv->invoice_number,
@@ -769,6 +1068,8 @@ class TransactionService
                     checkFeeRevenue: $checkNet,
                     totalHpp: $totalHpp,
                     actor: $actor,
+                    hppDebits: $hppDebits,
+                    taxAmount: $taxAmount,
                 );
                 $salesInv->update(['journal_entry_id' => $journal->id]);
             }
@@ -990,5 +1291,357 @@ class TransactionService
         }
 
         return $due;
+    }
+
+    /**
+     * Retur Penjualan Parsial (Nota Kredit): kembalikan stok, catat jurnal 4-104 (+ 2-104 PPN Keluaran bila PKP).
+     *
+     * @param  array<string, mixed>  $data
+     */
+    public function createSalesReturn(string $salesInvoiceId, array $data, User $actor): SalesReturn
+    {
+        $invoice = SalesInvoice::query()->with(['items', 'customer'])->find($salesInvoiceId);
+        if (! $invoice) {
+            throw new NotFoundDomainException('Faktur Penjualan tidak ditemukan.');
+        }
+        if ($invoice->status === SalesInvoiceStatus::VOIDED) {
+            throw new DomainException('Faktur Penjualan sudah di-void.');
+        }
+        $reason = trim((string) ($data['reason'] ?? ''));
+        if ($reason === '') {
+            throw new DomainException('Alasan retur penjualan wajib diisi.');
+        }
+        $rawItems = array_values(array_filter($data['items'] ?? [], fn ($r) => (int) ($r['quantity'] ?? 0) > 0));
+        if (empty($rawItems)) {
+            throw new DomainException('Pilih minimal 1 barang dengan jumlah retur > 0.');
+        }
+
+        $refundMethod = strtoupper(trim((string) ($data['refund_method'] ?? 'CASH')));
+        if (! in_array($refundMethod, ['CASH', 'BANK_TRANSFER', 'QRIS', 'REDUCE_AR'], true)) {
+            throw new DomainException("Metode refund retur penjualan '{$refundMethod}' tidak valid.");
+        }
+
+        return DB::transaction(function () use ($invoice, $reason, $rawItems, $refundMethod, $data, $actor): SalesReturn {
+            $node = config('synchtech.node_origin', 'PC');
+            $returnDate = ! empty($data['return_date']) ? Carbon::parse($data['return_date'])->toDateString() : now()->toDateString();
+
+            $existingReturned = SalesReturnItem::query()
+                ->whereHas('salesReturn', fn ($q) => $q->where('sales_invoice_id', $invoice->id))
+                ->selectRaw('sales_invoice_item_id, SUM(quantity) as qty_sum')
+                ->groupBy('sales_invoice_item_id')
+                ->pluck('qty_sum', 'sales_invoice_item_id');
+
+            $subtotal = Money::ZERO;
+            $hppTotal = Money::ZERO;
+            $resolved = [];
+
+            foreach ($rawItems as $line) {
+                $invItem = $invoice->items->firstWhere('id', $line['sales_invoice_item_id'] ?? null);
+                if (! $invItem) {
+                    throw new NotFoundDomainException('Baris item faktur penjualan tidak ditemukan.');
+                }
+                $qty = (int) $line['quantity'];
+                $already = (int) ($existingReturned[$invItem->id] ?? 0);
+                $maxQty = (int) $invItem->quantity - $already;
+                if ($qty <= 0 || $qty > $maxQty) {
+                    throw new DomainException("Qty retur untuk '{$invItem->description}' melebihi sisa yang dapat diretur ({$maxQty}).");
+                }
+                $lt = Money::mul($invItem->unit_price, (string) $qty);
+                $hppLine = Money::mul($invItem->unit_hpp, (string) $qty);
+                $subtotal = Money::add($subtotal, $lt);
+                $hppTotal = Money::add($hppTotal, $hppLine);
+                $resolved[] = ['invItem' => $invItem, 'qty' => $qty, 'lineTotal' => $lt, 'hppLine' => $hppLine];
+            }
+
+            $taxAmount = $invoice->is_pkp
+                ? Money::normalize(round(((float) $subtotal) * 0.11, 2))
+                : Money::ZERO;
+            $totalAmount = Money::add($subtotal, $taxAmount);
+
+            if ($refundMethod === 'REDUCE_AR') {
+                $remainingAr = Money::normalize($invoice->receivable_amount);
+                if (Money::compare($totalAmount, $remainingAr) > 0) {
+                    throw new DomainException("Total retur ({$totalAmount}) melebihi sisa piutang faktur ({$remainingAr}).");
+                }
+                $creditAcct = $this->ledger->getAccountByCode('1-201');
+                $refundAcctId = $creditAcct->id;
+            } else {
+                $creditAcct = $this->ledger->resolvePaymentAccount(PaymentMethod::from($refundMethod), $data['refund_account_id'] ?? null);
+                $refundAcctId = $creditAcct->id;
+            }
+
+            $ret = SalesReturn::query()->create([
+                'return_number' => $this->codes->salesReturnNumber(),
+                'sales_invoice_id' => $invoice->id,
+                'customer_id' => $invoice->customer_id,
+                'return_date' => $returnDate,
+                'subtotal' => $subtotal,
+                'tax_amount' => $taxAmount,
+                'total_amount' => $totalAmount,
+                'refund_method' => $refundMethod,
+                'refund_account_id' => $refundAcctId,
+                'reason' => $reason,
+                'status' => 'POSTED',
+                'created_by_id' => $actor->id,
+                'node_origin' => $node,
+                'sync_status' => SyncStatus::PENDING->value,
+            ]);
+
+            foreach ($resolved as $row) {
+                /** @var SalesInvoiceItem $invItem */
+                $invItem = $row['invItem'];
+                SalesReturnItem::query()->create([
+                    'sales_return_id' => $ret->id,
+                    'sales_invoice_item_id' => $invItem->id,
+                    'item_id' => $invItem->item_id,
+                    'description' => $invItem->description,
+                    'quantity' => $row['qty'],
+                    'unit_price' => $invItem->unit_price,
+                    'unit_hpp' => $invItem->unit_hpp,
+                    'line_total' => $row['lineTotal'],
+                    'node_origin' => $node,
+                    'sync_status' => SyncStatus::PENDING->value,
+                ]);
+
+                if ($invItem->item_id && $invItem->item_type === SalesItemType::SPAREPART) {
+                    $item = Item::query()->find($invItem->item_id);
+                    if ($item) {
+                        $this->inventory->recordStockMovement(
+                            item: $item,
+                            movementType: StockMovementType::SALES_RETURN_IN,
+                            qtyDelta: $row['qty'],
+                            reservedDelta: 0,
+                            unitCostHpp: $invItem->unit_hpp,
+                            referenceType: 'SALES_RETURN',
+                            referenceId: $ret->id,
+                            createdBy: $actor,
+                            notes: "Retur Jual {$ret->return_number} ({$invoice->invoice_number})",
+                        );
+                    }
+                }
+            }
+
+            $retSalesAcct = $this->ledger->ensureStandardAccount('4-104', 'Retur & Potongan Penjualan', AccountType::REVENUE, NormalBalance::DEBIT);
+            $lines = [
+                ['account' => $retSalesAcct, 'debit' => $subtotal, 'credit' => Money::ZERO, 'memo' => "Retur {$ret->return_number}"],
+            ];
+            if (Money::isPositive($taxAmount)) {
+                $ppnOutAcct = $this->ledger->ensureStandardAccount('2-104', 'PPN Keluaran (PKP)', AccountType::LIABILITY, NormalBalance::CREDIT);
+                $lines[] = ['account' => $ppnOutAcct, 'debit' => $taxAmount, 'credit' => Money::ZERO, 'memo' => "Koreksi PPN Keluaran {$ret->return_number}"];
+            }
+            $lines[] = ['account' => $creditAcct, 'debit' => Money::ZERO, 'credit' => $totalAmount, 'memo' => "Refund {$refundMethod} {$ret->return_number}"];
+
+            if (Money::isPositive($hppTotal)) {
+                $lines[] = ['account' => $this->ledger->getAccountByCode('1-301'), 'debit' => $hppTotal, 'credit' => Money::ZERO, 'memo' => "Stok masuk retur {$ret->return_number}"];
+                $lines[] = ['account' => $this->ledger->getAccountByCode('5-101'), 'debit' => Money::ZERO, 'credit' => $hppTotal, 'memo' => "Pembalikan HPP {$ret->return_number}"];
+            }
+
+            $journal = $this->ledger->createBalancedJournal(
+                entryDate: $returnDate,
+                description: "Retur Penjualan {$ret->return_number} ({$invoice->invoice_number}): {$reason}",
+                referenceType: JournalReferenceType::SALES_RETURN,
+                referenceId: $ret->id,
+                lines: $lines,
+                createdBy: $actor,
+            );
+            $ret->update(['journal_entry_id' => $journal->id]);
+
+            if ($refundMethod === 'REDUCE_AR') {
+                $newAr = Money::sub($invoice->receivable_amount, $totalAmount);
+                $newStatus = Money::isZero($newAr) ? SalesInvoiceStatus::PAID : SalesInvoiceStatus::PARTIAL;
+                $invoice->update([
+                    'receivable_amount' => $newAr,
+                    'status' => $newStatus,
+                    'sync_status' => SyncStatus::PENDING->value,
+                ]);
+            }
+
+            $this->audit->log($actor, 'SALES_RETURN_POSTED', 'sales_returns', $ret->id, reason: $reason, afterData: [
+                'return_number' => $ret->return_number,
+                'invoice_number' => $invoice->invoice_number,
+                'total_amount' => $totalAmount,
+                'refund_method' => $refundMethod,
+            ]);
+
+            return $ret->fresh(['items', 'journalEntry', 'customer', 'salesInvoice']);
+        });
+    }
+
+    /**
+     * Retur Pembelian Parsial (Nota Debit): kurangi stok, catat jurnal 2-101/Kas vs 1-301 (+ 1-401 PPN bila PKP).
+     *
+     * @param  array<string, mixed>  $data
+     */
+    public function createPurchaseReturn(string $purchaseInvoiceId, array $data, User $actor): PurchaseReturn
+    {
+        $invoice = PurchaseInvoice::query()->with(['items', 'supplier'])->find($purchaseInvoiceId);
+        if (! $invoice) {
+            throw new NotFoundDomainException('Faktur Pembelian tidak ditemukan.');
+        }
+        if ($invoice->status === DocumentStatus::VOIDED) {
+            throw new DomainException('Faktur Pembelian sudah di-void.');
+        }
+        $reason = trim((string) ($data['reason'] ?? ''));
+        if ($reason === '') {
+            throw new DomainException('Alasan retur pembelian wajib diisi.');
+        }
+        $rawItems = array_values(array_filter($data['items'] ?? [], fn ($r) => (int) ($r['quantity'] ?? 0) > 0));
+        if (empty($rawItems)) {
+            throw new DomainException('Pilih minimal 1 barang dengan jumlah retur > 0.');
+        }
+
+        $refundMethod = strtoupper(trim((string) ($data['refund_method'] ?? 'REDUCE_AP')));
+        if (! in_array($refundMethod, ['CASH', 'BANK_TRANSFER', 'QRIS', 'REDUCE_AP'], true)) {
+            throw new DomainException("Metode penyelesaian retur pembelian '{$refundMethod}' tidak valid.");
+        }
+
+        return DB::transaction(function () use ($invoice, $reason, $rawItems, $refundMethod, $data, $actor): PurchaseReturn {
+            $node = config('synchtech.node_origin', 'PC');
+            $returnDate = ! empty($data['return_date']) ? Carbon::parse($data['return_date'])->toDateString() : now()->toDateString();
+
+            $existingReturned = PurchaseReturnItem::query()
+                ->whereHas('purchaseReturn', fn ($q) => $q->where('purchase_invoice_id', $invoice->id))
+                ->selectRaw('purchase_invoice_item_id, SUM(quantity) as qty_sum')
+                ->groupBy('purchase_invoice_item_id')
+                ->pluck('qty_sum', 'purchase_invoice_item_id');
+
+            $subtotal = Money::ZERO;
+            $resolved = [];
+
+            foreach ($rawItems as $line) {
+                $invItem = $invoice->items->firstWhere('id', $line['purchase_invoice_item_id'] ?? null);
+                if (! $invItem) {
+                    throw new NotFoundDomainException('Baris item faktur pembelian tidak ditemukan.');
+                }
+                $qty = (int) $line['quantity'];
+                $already = (int) ($existingReturned[$invItem->id] ?? 0);
+                $maxQty = (int) $invItem->quantity - $already;
+                if ($qty <= 0 || $qty > $maxQty) {
+                    throw new DomainException("Qty retur untuk '{$invItem->description}' melebihi sisa yang dapat diretur ({$maxQty}).");
+                }
+                $item = Item::query()->findOrFail($invItem->item_id);
+                if ($invoice->invoice_type === PurchaseInvoiceType::SPAREPART_INVENTORY && $qty > (int) $item->stock_on_hand) {
+                    throw new DomainException("Stok tersedia '{$item->standardized_name}' ({$item->stock_on_hand}) kurang dari qty retur ({$qty}).");
+                }
+                $unitCost = Money::isPositive($invItem->effective_unit_hpp)
+                    ? Money::normalize($invItem->effective_unit_hpp)
+                    : Money::normalize($invItem->unit_price);
+                $lt = Money::mul($unitCost, (string) $qty);
+                $subtotal = Money::add($subtotal, $lt);
+                $resolved[] = ['invItem' => $invItem, 'item' => $item, 'qty' => $qty, 'unitCost' => $unitCost, 'lineTotal' => $lt];
+            }
+
+            $taxAmount = $invoice->is_pkp
+                ? Money::normalize(round(((float) $subtotal) * 0.11, 2))
+                : Money::ZERO;
+            $totalAmount = Money::add($subtotal, $taxAmount);
+
+            if ($refundMethod === 'REDUCE_AP') {
+                $remainingAp = Money::normalize($invoice->payable_amount);
+                if (Money::compare($totalAmount, $remainingAp) > 0) {
+                    throw new DomainException("Total retur ({$totalAmount}) melebihi sisa hutang faktur ({$remainingAp}).");
+                }
+                $debitAcct = $this->ledger->getAccountByCode('2-101');
+                $refundAcctId = $debitAcct->id;
+            } else {
+                $debitAcct = $this->ledger->resolvePaymentAccount(PaymentMethod::from($refundMethod), $data['refund_account_id'] ?? null);
+                $refundAcctId = $debitAcct->id;
+            }
+
+            $ret = PurchaseReturn::query()->create([
+                'return_number' => $this->codes->purchaseReturnNumber(),
+                'purchase_invoice_id' => $invoice->id,
+                'supplier_id' => $invoice->supplier_id,
+                'return_date' => $returnDate,
+                'subtotal' => $subtotal,
+                'tax_amount' => $taxAmount,
+                'total_amount' => $totalAmount,
+                'refund_method' => $refundMethod,
+                'refund_account_id' => $refundAcctId,
+                'reason' => $reason,
+                'status' => 'POSTED',
+                'created_by_id' => $actor->id,
+                'node_origin' => $node,
+                'sync_status' => SyncStatus::PENDING->value,
+            ]);
+
+            $lines = [
+                ['account' => $debitAcct, 'debit' => $totalAmount, 'credit' => Money::ZERO, 'memo' => "Retur Beli {$ret->return_number}"],
+            ];
+
+            foreach ($resolved as $row) {
+                /** @var PurchaseInvoiceItem $invItem */
+                $invItem = $row['invItem'];
+                /** @var Item $item */
+                $item = $row['item'];
+                PurchaseReturnItem::query()->create([
+                    'purchase_return_id' => $ret->id,
+                    'purchase_invoice_item_id' => $invItem->id,
+                    'item_id' => $item->id,
+                    'description' => $invItem->description,
+                    'quantity' => $row['qty'],
+                    'unit_cost' => $row['unitCost'],
+                    'line_total' => $row['lineTotal'],
+                    'node_origin' => $node,
+                    'sync_status' => SyncStatus::PENDING->value,
+                ]);
+
+                if ($invoice->invoice_type === PurchaseInvoiceType::SPAREPART_INVENTORY) {
+                    $this->inventory->recordStockMovement(
+                        item: $item,
+                        movementType: StockMovementType::PURCHASE_RETURN_OUT,
+                        qtyDelta: -$row['qty'],
+                        reservedDelta: 0,
+                        unitCostHpp: $row['unitCost'],
+                        referenceType: 'PURCHASE_RETURN',
+                        referenceId: $ret->id,
+                        createdBy: $actor,
+                        notes: "Retur Beli {$ret->return_number} ({$invoice->invoice_number})",
+                    );
+                } else {
+                    $expAcct = $invItem->expense_account_id
+                        ? ChartOfAccount::query()->find($invItem->expense_account_id)
+                        : $this->ledger->getAccountByCode('6-101');
+                    $lines[] = ['account' => $expAcct, 'debit' => Money::ZERO, 'credit' => $row['lineTotal'], 'memo' => "Retur beban {$ret->return_number}"];
+                }
+            }
+
+            if ($invoice->invoice_type === PurchaseInvoiceType::SPAREPART_INVENTORY) {
+                $lines[] = ['account' => $this->ledger->getAccountByCode('1-301'), 'debit' => Money::ZERO, 'credit' => $subtotal, 'memo' => "Stok keluar retur {$ret->return_number}"];
+            }
+            if (Money::isPositive($taxAmount)) {
+                $ppnInAcct = $this->ledger->ensureStandardAccount('1-401', 'PPN Masukan', AccountType::ASSET, NormalBalance::DEBIT);
+                $lines[] = ['account' => $ppnInAcct, 'debit' => Money::ZERO, 'credit' => $taxAmount, 'memo' => "Koreksi PPN Masukan {$ret->return_number}"];
+            }
+
+            $journal = $this->ledger->createBalancedJournal(
+                entryDate: $returnDate,
+                description: "Retur Pembelian {$ret->return_number} ({$invoice->invoice_number}): {$reason}",
+                referenceType: JournalReferenceType::PURCHASE_RETURN,
+                referenceId: $ret->id,
+                lines: $lines,
+                createdBy: $actor,
+            );
+            $ret->update(['journal_entry_id' => $journal->id]);
+
+            if ($refundMethod === 'REDUCE_AP') {
+                $newAp = Money::sub($invoice->payable_amount, $totalAmount);
+                $newStatus = Money::isZero($newAp) ? 'PAID' : (Money::isPositive($invoice->paid_amount) ? 'PARTIAL' : 'UNPAID');
+                $invoice->update([
+                    'payable_amount' => $newAp,
+                    'payment_status' => $newStatus,
+                    'sync_status' => SyncStatus::PENDING->value,
+                ]);
+            }
+
+            $this->audit->log($actor, 'PURCHASE_RETURN_POSTED', 'purchase_returns', $ret->id, reason: $reason, afterData: [
+                'return_number' => $ret->return_number,
+                'invoice_number' => $invoice->invoice_number,
+                'total_amount' => $totalAmount,
+                'refund_method' => $refundMethod,
+            ]);
+
+            return $ret->fresh(['items', 'journalEntry', 'supplier', 'purchaseInvoice']);
+        });
     }
 }

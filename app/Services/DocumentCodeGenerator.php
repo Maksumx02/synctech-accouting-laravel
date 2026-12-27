@@ -59,6 +59,21 @@ class DocumentCodeGenerator
         return "{$this->prefix}-OPN-{$this->stamp()}-{$this->rand(6)}";
     }
 
+    public function salesReturnNumber(): string
+    {
+        return "{$this->prefix}-RJL-{$this->stamp()}-{$this->rand(6)}";
+    }
+
+    public function purchaseReturnNumber(): string
+    {
+        return "{$this->prefix}-RBL-{$this->stamp()}-{$this->rand(6)}";
+    }
+
+    public function payrollNumber(): string
+    {
+        return "{$this->prefix}-PAY-{$this->stamp()}-{$this->rand(6)}";
+    }
+
     public function customerCode(): string
     {
         return "CUST-{$this->prefix}-{$this->rand(6)}";

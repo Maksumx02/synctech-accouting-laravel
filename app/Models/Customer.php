@@ -18,6 +18,7 @@ class Customer extends Model
         return [
             'is_corporate' => 'boolean',
             'credit_limit' => 'decimal:2',
+            'default_payment_terms_days' => 'integer',
             'is_active' => 'boolean',
             'synced_at' => 'datetime',
         ];

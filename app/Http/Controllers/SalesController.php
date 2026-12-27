@@ -12,7 +12,9 @@ use App\Models\AppSetting;
 use App\Models\ChartOfAccount;
 use App\Models\Customer;
 use App\Models\Item;
+use App\Models\PurchaseReturn;
 use App\Models\SalesInvoice;
+use App\Models\SalesReturn;
 use App\Models\ServiceTicket;
 use App\Services\DocumentCodeGenerator;
 use App\Services\FormTemplateService;
@@ -121,6 +123,9 @@ class SalesController extends Controller
             'service_description' => ['nullable', 'string', 'max:255'],
             'service_warranty_days' => ['nullable', 'integer', 'in:0,7,30,90'],
             'discount_amount' => ['nullable', 'numeric', 'min:0'],
+            'is_pkp' => ['nullable', 'boolean'],
+            'payment_terms_days' => ['nullable', 'integer', 'min:0', 'max:365'],
+            'due_date' => ['nullable', 'date'],
             'extra_items' => ['nullable', 'array'],
             'extra_items.*.item_type' => ['required', 'in:SERVICE_FEE,SPAREPART,CHECK_FEE'],
             'extra_items.*.item_id' => ['nullable', 'uuid'],
@@ -151,6 +156,9 @@ class SalesController extends Controller
             'service_description' => $data['service_description'] ?? 'Jasa Servis',
             'service_warranty_days' => $data['service_warranty_days'] ?? 30,
             'discount_amount' => $data['discount_amount'] ?? 0,
+            'is_pkp' => $request->boolean('is_pkp'),
+            'payment_terms_days' => $data['payment_terms_days'] ?? null,
+            'due_date' => $data['due_date'] ?? null,
             'extra_items' => $data['extra_items'] ?? [],
             'payment_splits' => array_values(array_filter(
                 $data['payment_splits'],
@@ -221,7 +229,42 @@ class SalesController extends Controller
             ->latest('voided_at')
             ->get();
 
-        return view('sales.returns', compact('invoices', 'rmaTickets', 'voidedInvoices'));
+        $salesReturns = SalesReturn::query()
+            ->with(['customer', 'salesInvoice', 'items'])
+            ->latest()
+            ->limit(50)
+            ->get();
+
+        $purchaseReturns = PurchaseReturn::query()
+            ->with(['supplier', 'purchaseInvoice', 'items'])
+            ->latest()
+            ->limit(50)
+            ->get();
+
+        $cashAccounts = ChartOfAccount::query()
+            ->where('is_cash_or_bank', true)
+            ->where('is_active', true)
+            ->orderBy('code')
+            ->get();
+
+        return view('sales.returns', compact('invoices', 'rmaTickets', 'voidedInvoices', 'salesReturns', 'purchaseReturns', 'cashAccounts'));
+    }
+
+    public function storeReturn(Request $request, SalesInvoice $invoice, TransactionService $tx): RedirectResponse
+    {
+        $data = $request->validate([
+            'return_date' => ['nullable', 'date'],
+            'refund_method' => ['required', 'in:CASH,BANK_TRANSFER,QRIS,REDUCE_AR'],
+            'refund_account_id' => ['nullable', 'uuid'],
+            'reason' => ['required', 'string', 'max:500'],
+            'items' => ['required', 'array', 'min:1'],
+            'items.*.sales_invoice_item_id' => ['required', 'uuid'],
+            'items.*.quantity' => ['required', 'integer', 'min:0'],
+        ]);
+
+        $ret = $tx->createSalesReturn($invoice->id, $data, $request->user());
+
+        return back()->with('status', "Retur Penjualan {$ret->return_number} berhasil diposting.");
     }
 
     public function storeRma(Request $request, ServiceTicketManager $tickets): RedirectResponse

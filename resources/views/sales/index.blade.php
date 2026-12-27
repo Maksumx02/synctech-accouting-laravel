@@ -22,9 +22,53 @@
         this.payNotes = '';
         this.payModal = true;
     },
+    retModal: false,
+    retInvoiceId: '',
+    retInvoiceNo: '',
+    retRefundMethod: 'CASH',
+    retAccountId: '',
+    retReason: '',
+    retItems: [],
+    openRetModal(invId, invNo, items, hasAr) {
+        this.retInvoiceId = invId;
+        this.retInvoiceNo = invNo;
+        this.retRefundMethod = hasAr ? 'REDUCE_AR' : 'CASH';
+        this.retAccountId = '';
+        this.retReason = '';
+        this.retItems = items.map(i => ({ id: i.id, name: i.name, max: i.qty, qty: 0 }));
+        this.retModal = true;
+    },
     ticketId: '{{ $preselectedTicket }}',
-    customers: @js($customers->map(fn($c) => ['id' => $c->id, 'customer_code' => $c->customer_code, 'full_name' => $c->full_name, 'phone' => $c->phone, 'is_corporate' => (bool) $c->is_corporate])->values()),
+    customers: @js($customers->map(fn($c) => [
+        'id' => $c->id,
+        'customer_code' => $c->customer_code,
+        'full_name' => $c->full_name,
+        'phone' => $c->phone,
+        'is_corporate' => (bool) $c->is_corporate,
+        'default_payment_terms_days' => (int) ($c->default_payment_terms_days ?? 0),
+    ])->values()),
     customerId: '',
+    salesTermsDays: '',
+    salesDueDate: '',
+    get hasArSplit() {
+        return this.splits.some(s => s.payment_method === 'RECEIVABLE_AR');
+    },
+    recalcSalesDue() {
+        const cust = this.customers.find(c => c.id === this.customerId);
+        const days = this.salesTermsDays !== '' && this.salesTermsDays !== null
+            ? Number(this.salesTermsDays)
+            : Number(cust?.default_payment_terms_days || 0);
+        if (this.salesTermsDays === '' && cust && Number(cust.default_payment_terms_days || 0) > 0) {
+            this.salesTermsDays = Number(cust.default_payment_terms_days);
+        }
+        if (days > 0) {
+            const d = new Date();
+            d.setDate(d.getDate() + days);
+            this.salesDueDate = d.toISOString().slice(0, 10);
+        } else {
+            this.salesDueDate = '';
+        }
+    },
     quickCustOpen: false,
     quickCustSaving: false,
     quickCustError: '',
@@ -74,6 +118,7 @@
     serviceFee: '',
     serviceDesc: '',
     discount: '',
+    isPkp: false,
     handoverConfirmed: false,
     extraItems: [],
     splits: [{ payment_method: '', account_id: '', amount: '' }],
@@ -112,8 +157,14 @@
     get extraTotal() {
         return this.extraItems.reduce((sum, r) => sum + (Number(r.quantity || 0) * Number(r.unit_price || 0)), 0);
     },
-    get grandTotal() {
+    get netBeforeTax() {
         return Math.max(0, Number(this.serviceFee || 0) + this.ticketPartsTotal + this.extraTotal - Number(this.discount || 0));
+    },
+    get salesTaxAmount() {
+        return this.isPkp ? Math.round(this.netBeforeTax * 0.11 * 100) / 100 : 0;
+    },
+    get grandTotal() {
+        return this.netBeforeTax + this.salesTaxAmount;
     },
     get netPayable() {
         return Math.max(0, this.grandTotal - this.dpTotal);
@@ -187,6 +238,9 @@
                             </td>
                             <td class="px-4 py-2.5 text-right">
                                 <div class="font-bold">{{ \App\Support\Money::formatRp($inv->grand_total) }}</div>
+                                @if ($inv->is_pkp)
+                                    <div class="text-[9px] text-blue-700 font-semibold">PKP +PPN {{ \App\Support\Money::formatRp($inv->tax_amount) }}</div>
+                                @endif
                                 @if ((float)$inv->dp_deducted_amount > 0)
                                     <div class="text-[10px] text-emerald-700">DP: -{{ \App\Support\Money::formatRp($inv->dp_deducted_amount) }}</div>
                                 @endif
@@ -225,6 +279,13 @@
                                     <a href="https://wa.me/{{ $waPhone }}?text={{ urlencode($waText) }}" target="_blank" class="font-semibold text-emerald-700 hover:underline">WA</a>
                                 @endif
                                 <a href="{{ route('sales.pdf', $inv->id) }}" target="_blank" class="font-semibold text-blue-600 hover:underline">PDF A5</a>
+                                @if ($inv->status->value !== 'VOIDED' && $inv->items->count() > 0)
+                                    <button type="button"
+                                            @click="openRetModal(@js($inv->id), @js($inv->invoice_number), @js($inv->items->map(fn($it) => ['id' => $it->id, 'name' => $it->description, 'qty' => (int) $it->quantity])->values()), {{ (float) $inv->receivable_amount > 0 ? 'true' : 'false' }})"
+                                            class="cursor-pointer rounded-md border border-purple-300 bg-purple-50 hover:bg-purple-100 px-2 py-1 text-[11px] font-semibold text-purple-700">
+                                        Retur
+                                    </button>
+                                @endif
                                 @if ($inv->status->value !== 'VOIDED' && \App\Services\RbacPolicy::canVoidDocument(auth()->user()->role))
                                     <form method="POST" action="{{ route('sales.void', $inv->id) }}" class="inline" onsubmit="const r = prompt('Alasan Void Faktur:'); if (!r) return false; this.reason.value = r;">
                                         @csrf
@@ -280,7 +341,7 @@
                         </div>
                         <div class="flex items-center gap-2">
                             <img x-show="selectedCustomerCode" :src="'{{ route('qr.svg') }}?code=' + encodeURIComponent(selectedCustomerCode)" alt="QR Pelanggan" class="h-9 w-9 rounded border border-slate-200 bg-white p-0.5 shrink-0">
-                            <select name="customer_id" x-model="customerId" :required="ticketId === ''" class="flex-1 min-w-0 rounded border border-slate-300 bg-white px-2 py-1.5">
+                            <select name="customer_id" x-model="customerId" @change="salesTermsDays = ''; recalcSalesDue()" :required="ticketId === ''" class="flex-1 min-w-0 rounded border border-slate-300 bg-white px-2 py-1.5">
                                 <option value="">-- Pilih Pelanggan --</option>
                                 <template x-for="c in customers" :key="c.id">
                                     <option :value="c.id" :selected="c.id === customerId" x-text="c.full_name + (c.is_corporate ? ' [Korporat]' : '')"></option>
@@ -400,8 +461,13 @@
                     <div class="space-y-1.5">
                         <label class="block font-semibold text-emerald-950">Diskon (Rp)</label>
                         <input type="number" name="discount_amount" x-model.number="discount" @input="syncFirstSplit()" min="0" class="w-full rounded border border-emerald-300 bg-white px-3 py-1.5">
+                        <label class="inline-flex items-center gap-2 pt-1 text-[11px] font-semibold text-emerald-950 cursor-pointer">
+                            <input type="checkbox" name="is_pkp" value="1" x-model="isPkp" @change="syncFirstSplit()" class="rounded border-emerald-400">
+                            PKP — PPN Keluaran 11%
+                        </label>
                     </div>
                     <div class="space-y-1 text-right">
+                        <div x-show="isPkp" style="display:none;" class="text-blue-700">PPN 11%: <strong x-text="fmt(salesTaxAmount)"></strong></div>
                         <div>Grand Total: <strong x-text="fmt(grandTotal)"></strong></div>
                         <div class="text-emerald-700">Auto-Potong DP: <strong x-text="'- ' + fmt(dpTotal)"></strong></div>
                         <div class="text-base font-extrabold text-slate-900">Sisa Tagihan: <span x-text="fmt(netPayable)"></span></div>
@@ -413,6 +479,16 @@
                     <div class="flex items-center justify-between">
                         <span class="font-bold text-slate-800">Pembayaran (Split Payment / Piutang Korporat)</span>
                         <button type="button" @click="addSplit()" class="cursor-pointer rounded bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-white">+ Tambah Split</button>
+                    </div>
+                    <div x-show="hasArSplit" style="display:none;" class="grid grid-cols-1 sm:grid-cols-2 gap-2 rounded border border-amber-200 bg-amber-50 p-2">
+                        <div>
+                            <label class="mb-0.5 block text-[10px] font-semibold text-amber-900">Tempo Piutang (Hari)</label>
+                            <input type="number" name="payment_terms_days" x-model="salesTermsDays" @input="recalcSalesDue()" min="0" max="365" placeholder="Mis. 14" class="w-full rounded border border-amber-300 bg-white px-2 py-1">
+                        </div>
+                        <div>
+                            <label class="mb-0.5 block text-[10px] font-semibold text-amber-900">Tgl Jatuh Tempo</label>
+                            <input type="date" name="due_date" x-model="salesDueDate" class="w-full rounded border border-amber-300 bg-white px-2 py-1">
+                        </div>
                     </div>
                     <template x-for="(sp, idx) in splits" :key="idx">
                         <div class="grid grid-cols-12 gap-2 items-center">
@@ -521,6 +597,57 @@
                         class="cursor-pointer rounded-lg bg-brand-600 hover:bg-brand-700 px-4 py-2 font-semibold text-white disabled:opacity-50"
                         x-text="quickCustSaving ? 'Menyimpan...' : 'Simpan Pelanggan'"></button>
             </div>
+        </div>
+    </div>
+
+    {{-- Modal Retur Penjualan Parsial --}}
+    <div x-show="retModal" style="display:none;" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 overflow-y-auto">
+        <div @click.outside="retModal = false" class="my-auto w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl text-xs space-y-4">
+            <div class="flex items-center justify-between border-b border-slate-200 pb-3">
+                <h3 class="text-base font-bold text-slate-900">Retur Penjualan Parsial — <span class="font-mono" x-text="retInvoiceNo"></span></h3>
+                <button type="button" @click="retModal = false" class="cursor-pointer text-slate-500 hover:text-slate-900">✕</button>
+            </div>
+            <form method="POST" :action="'{{ url('/penjualan') }}/' + retInvoiceId + '/return'" class="space-y-3">
+                @csrf
+                <div class="space-y-2 rounded-lg border border-slate-200 p-3">
+                    <div class="font-semibold text-slate-700">Pilih Qty Barang / Jasa yang Diretur</div>
+                    <template x-for="(it, idx) in retItems" :key="it.id">
+                        <div class="flex items-center justify-between gap-2">
+                            <div class="flex-1 truncate" x-text="it.name + ' (maks ' + it.max + ')'"></div>
+                            <input type="hidden" :name="`items[${idx}][sales_invoice_item_id]`" :value="it.id">
+                            <input type="number" :name="`items[${idx}][quantity]`" x-model.number="it.qty" min="0" :max="it.max" class="w-20 rounded border border-slate-300 px-2 py-1 text-right">
+                        </div>
+                    </template>
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                    <div>
+                        <label class="mb-1 block font-semibold text-slate-700">Metode Pengembalian</label>
+                        <select name="refund_method" x-model="retRefundMethod" class="w-full rounded-lg border border-slate-300 px-2 py-2">
+                            <option value="CASH">Refund Tunai</option>
+                            <option value="BANK_TRANSFER">Refund Transfer</option>
+                            <option value="QRIS">Refund QRIS</option>
+                            <option value="REDUCE_AR">Potong Piutang (AR)</option>
+                        </select>
+                    </div>
+                    <div x-show="retRefundMethod !== 'REDUCE_AR'">
+                        <label class="mb-1 block font-semibold text-slate-700">Akun Kas / Bank Refund</label>
+                        <select name="refund_account_id" x-model="retAccountId" class="w-full rounded-lg border border-slate-300 px-2 py-2">
+                            <option value="">-- Default --</option>
+                            @foreach ($cashAccounts as $acct)
+                                <option value="{{ $acct->id }}">{{ $acct->code }} — {{ $acct->name }}</option>
+                            @endforeach
+                        </select>
+                    </div>
+                </div>
+                <div>
+                    <label class="mb-1 block font-semibold text-slate-700">Alasan Retur *</label>
+                    <input type="text" name="reason" x-model="retReason" required placeholder="Mis. Tukar ukuran / barang cacat..." class="w-full rounded-lg border border-slate-300 px-3 py-2">
+                </div>
+                <div class="flex justify-end gap-2 pt-2 border-t border-slate-200">
+                    <button type="button" @click="retModal = false" class="cursor-pointer rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700">Batal</button>
+                    <button type="submit" class="cursor-pointer rounded-lg bg-purple-600 hover:bg-purple-700 px-4 py-2 font-semibold text-white">Simpan Retur</button>
+                </div>
+            </form>
         </div>
     </div>
 </div>

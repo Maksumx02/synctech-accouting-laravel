@@ -35,6 +35,7 @@
                     <input type="text" name="phone" required placeholder="No. HP *" class="rounded border border-slate-300 px-2.5 py-1.5">
                     <input type="text" name="address" placeholder="Alamat" class="rounded border border-slate-300 px-2.5 py-1.5">
                     <input type="number" name="credit_limit" value="" min="0" placeholder="Limit Kredit (opsional)" class="rounded border border-slate-300 px-2.5 py-1.5">
+                    <input type="number" name="default_payment_terms_days" value="" min="0" max="365" placeholder="Tempo Default (Hari, mis. 14)" class="col-span-2 rounded border border-slate-300 px-2.5 py-1.5">
                 </div>
                 <div class="flex items-center justify-between">
                     <label class="flex items-center gap-1.5"><input type="checkbox" name="is_corporate" value="1"> Akun Korporat (boleh tempo/AR)</label>
@@ -77,7 +78,7 @@
                                 </div>
                             </td>
                             <td class="px-4 py-2">{{ $c->phone }}</td>
-                            <td class="px-4 py-2">{{ $c->is_corporate ? 'Korporat (Limit '.\App\Support\Money::formatRp($c->credit_limit).')' : 'Umum' }}</td>
+                            <td class="px-4 py-2">{{ $c->is_corporate ? 'Korporat (Limit '.\App\Support\Money::formatRp($c->credit_limit).($c->default_payment_terms_days > 0 ? ', Net '.$c->default_payment_terms_days.' hr' : '').')' : 'Umum' }}</td>
                             <td class="px-4 py-2 font-mono text-[10px]">{{ $c->linkedSupplier?->supplier_code ?? '-' }}</td>
                         </tr>
                     @endforeach
@@ -103,6 +104,13 @@
                     <input type="text" name="phone" placeholder="Telepon" class="rounded border border-slate-300 px-2.5 py-1.5">
                     <input type="text" name="address" placeholder="Alamat" class="rounded border border-slate-300 px-2.5 py-1.5">
                     <input type="text" name="bank_account" placeholder="Rekening Bank" class="rounded border border-slate-300 px-2.5 py-1.5">
+                    <select name="default_payment_method" class="rounded border border-slate-300 bg-white px-2.5 py-1.5">
+                        <option value="CREDIT_AP">Default: Tempo (Utang)</option>
+                        <option value="CASH">Default: Tunai</option>
+                        <option value="BANK_TRANSFER">Default: Transfer Bank</option>
+                        <option value="QRIS">Default: QRIS</option>
+                    </select>
+                    <input type="number" name="default_payment_terms_days" value="14" min="0" max="365" placeholder="Lama Tempo (Hari)" class="rounded border border-slate-300 px-2.5 py-1.5">
                 </div>
                 <button type="submit" class="cursor-pointer rounded-lg bg-brand-600 hover:bg-brand-700 px-3 py-1.5 font-semibold text-white">Simpan Pemasok</button>
             </form>
@@ -127,7 +135,7 @@
         <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
             <table class="min-w-full divide-y divide-slate-200 text-xs">
                 <thead class="bg-slate-50 text-left font-semibold text-slate-600">
-                    <tr><th class="px-4 py-2.5">Pemasok (QR &amp; ID)</th><th class="px-4 py-2.5">Telepon</th><th class="px-4 py-2.5">Rekening</th></tr>
+                    <tr><th class="px-4 py-2.5">Pemasok (QR &amp; ID)</th><th class="px-4 py-2.5">Telepon</th><th class="px-4 py-2.5">Syarat Bayar</th><th class="px-4 py-2.5">Rekening</th></tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100">
                     @foreach ($suppliers as $s)
@@ -142,6 +150,13 @@
                                 </div>
                             </td>
                             <td class="px-4 py-2">{{ $s->phone ?: '-' }}</td>
+                            <td class="px-4 py-2">
+                                @if (($s->default_payment_method ?? 'CREDIT_AP') === 'CREDIT_AP')
+                                    <span class="rounded bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-800">Tempo Net {{ $s->default_payment_terms_days ?? 14 }} Hari</span>
+                                @else
+                                    <span class="rounded bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-800">{{ $s->default_payment_method }}</span>
+                                @endif
+                            </td>
                             <td class="px-4 py-2">{{ $s->bank_account ?: '-' }}</td>
                         </tr>
                     @endforeach

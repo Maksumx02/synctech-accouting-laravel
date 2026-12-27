@@ -51,19 +51,33 @@ class FinanceController extends Controller
         $payments = $ledger->listPayrollPayments($user);
         $cashAccounts = $ledger->listCashBankAccounts();
         $canRecordSalary = in_array($user->role->value, ['MANAGER', 'OWNER', 'DEVELOPER'], true);
+        $employees = $canRecordSalary
+            ? \App\Models\User::query()->where('is_active', true)->orderBy('full_name')->get()
+            : collect();
+        $techDeductions = $canRecordSalary
+            ? \App\Models\TicketPartUsage::query()
+                ->with(['ticket.technician', 'item', 'deductedPayrollRecord'])
+                ->where('cost_bearer', \App\Enums\PartCostBearer::TECHNICIAN_DEDUCTION->value)
+                ->latest('reserved_at')
+                ->get()
+            : collect();
 
-        return view('finance.payroll', compact('payments', 'cashAccounts', 'canRecordSalary'));
+        return view('finance.payroll', compact('payments', 'cashAccounts', 'canRecordSalary', 'techDeductions', 'employees'));
     }
 
     public function storePayroll(Request $request, AccountingLedgerService $ledger): RedirectResponse
     {
         $data = $request->validate([
             'category' => ['required', 'in:GAJI,HONOR,UANG_MAKAN'],
+            'user_id' => ['nullable', 'uuid'],
             'recipient_name' => ['required', 'string', 'max:120'],
             'amount' => ['required', 'numeric', 'gt:0'],
             'account_id' => ['required', 'uuid'],
+            'period_ym' => ['nullable', 'regex:/^\d{4}-\d{2}$/'],
             'period_label' => ['nullable', 'string', 'max:60'],
             'notes' => ['nullable', 'string', 'max:255'],
+            'deduction_usage_ids' => ['nullable', 'array'],
+            'deduction_usage_ids.*' => ['uuid'],
         ]);
 
         $res = $ledger->recordPayrollPayment(
@@ -74,9 +88,12 @@ class FinanceController extends Controller
             accountId: $data['account_id'],
             periodLabel: $data['period_label'] ?? null,
             notes: $data['notes'] ?? null,
+            userId: $data['user_id'] ?? null,
+            periodYm: $data['period_ym'] ?? null,
+            deductionUsageIds: $data['deduction_usage_ids'] ?? [],
         );
 
-        return back()->with('status', "Pembayaran {$res['category']} untuk {$res['recipient_name']} tercatat ({$res['journal_number']}).");
+        return back()->with('status', "Pembayaran {$res['category']} untuk {$res['recipient_name']} tercatat ({$res['payroll_number']} / {$res['journal_number']}).");
     }
 
     public function coa(AccountingLedgerService $ledger): View

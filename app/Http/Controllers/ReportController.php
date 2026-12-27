@@ -7,6 +7,7 @@ use App\Enums\JournalReferenceType;
 use App\Enums\NormalBalance;
 use App\Enums\SalesInvoiceStatus;
 use App\Enums\TicketStatus;
+use App\Models\AccountingPeriod;
 use App\Models\AppSetting;
 use App\Models\AuditLog;
 use App\Models\ChartOfAccount;
@@ -152,7 +153,13 @@ class ReportController extends Controller
             ? SalesInvoice::query()->with('customer')->whereIn('status', ['UNPAID', 'PARTIAL'])->latest()->get()
             : collect();
         $apInvoices = $canMargin
-            ? PurchaseInvoice::query()->with('supplier')->where('status', 'POSTED')->where('payment_method', 'CREDIT_AP')->latest()->get()
+            ? PurchaseInvoice::query()
+                ->with('supplier')
+                ->where('status', 'POSTED')
+                ->where('payable_amount', '>', 0)
+                ->orderBy('due_date')
+                ->latest()
+                ->get()
             : collect();
 
         $grossMargin = $canMargin ? $ledger->getGrossMarginReport($startDate, $endDate) : null;
@@ -265,11 +272,16 @@ class ReportController extends Controller
             ? 'buku_besar'
             : ($canNet ? 'laba_rugi' : ($canMargin ? 'margin' : ($canAudit ? 'operasional' : 'kasir')));
 
+        $accountingPeriods = $canMargin
+            ? AccountingPeriod::query()->with(['closedBy', 'reopenedBy'])->orderByDesc('period_ym')->limit(24)->get()
+            : collect();
+
         return view('reports.index', compact(
             'startDate', 'endDate', 'canMargin', 'canNet', 'canAudit', 'defaultTab',
             'cashierSummary', 'opsReport', 'arInvoices', 'apInvoices',
             'grossMargin', 'income', 'balanceSheet', 'cashFlow', 'journals', 'auditLogs',
-            'trialBalance', 'coaAccounts', 'ledgerAccount', 'ledgerRows', 'ledgerOpening', 'ledgerEnding', 'ledgerAccountId'
+            'trialBalance', 'coaAccounts', 'ledgerAccount', 'ledgerRows', 'ledgerOpening', 'ledgerEnding', 'ledgerAccountId',
+            'accountingPeriods'
         ));
     }
 
@@ -348,6 +360,29 @@ class ReportController extends Controller
         $closing = $ledger->generateDailyClosing();
 
         return back()->with('status', "Tutup buku harian tanggal {$closing->closing_date->toDateString()} berhasil disimpan.");
+    }
+
+    public function closePeriod(Request $request, AccountingLedgerService $ledger): RedirectResponse
+    {
+        abort_unless(RbacPolicy::canViewGrossMargin($request->user()->role), 403, 'Tutup buku bulanan khusus Manager ke atas.');
+        $data = $request->validate([
+            'period_ym' => ['required', 'regex:/^\d{4}-\d{2}$/'],
+            'notes' => ['nullable', 'string', 'max:255'],
+        ]);
+        $period = $ledger->closeAccountingPeriod($data['period_ym'], $request->user(), $data['notes'] ?? null);
+
+        return back()->with('status', "Periode akuntansi {$period->period_ym} berhasil ditutup buku (terkunci).");
+    }
+
+    public function reopenPeriod(Request $request, AccountingPeriod $period, AccountingLedgerService $ledger): RedirectResponse
+    {
+        abort_unless(RbacPolicy::canViewGrossMargin($request->user()->role), 403, 'Buka kembali periode khusus Manager ke atas.');
+        $data = $request->validate([
+            'reason' => ['required', 'string', 'max:255'],
+        ]);
+        $updated = $ledger->reopenAccountingPeriod($period->id, $request->user(), $data['reason']);
+
+        return back()->with('status', "Periode akuntansi {$updated->period_ym} dibuka kembali.");
     }
 
     public function pdf(Request $request, AccountingLedgerService $ledger): Response

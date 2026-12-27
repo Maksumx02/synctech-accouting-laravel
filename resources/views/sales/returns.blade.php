@@ -61,4 +61,48 @@
             </table>
         </div>
     </div>
+
+    <div class="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <div class="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-xs">
+            <div class="border-b border-slate-100 px-4 py-3 text-sm font-bold text-slate-900">Retur Penjualan Parsial (Nota Kredit)</div>
+            <table class="min-w-full divide-y divide-slate-100 text-xs">
+                <thead class="bg-slate-50 text-left font-semibold text-slate-600">
+                    <tr><th class="px-4 py-2">No. Retur</th><th class="px-4 py-2">Faktur Asal</th><th class="px-4 py-2">Pelanggan</th><th class="px-4 py-2 text-right">Total</th></tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                    @forelse ($salesReturns ?? [] as $sr)
+                        <tr>
+                            <td class="px-4 py-2 font-mono font-semibold text-emerald-700">{{ $sr->return_number }}</td>
+                            <td class="px-4 py-2 font-mono">{{ $sr->salesInvoice?->invoice_number ?? '-' }}</td>
+                            <td class="px-4 py-2">{{ $sr->customer?->full_name ?? '-' }}</td>
+                            <td class="px-4 py-2 text-right font-bold">{{ \App\Support\Money::formatRp($sr->total_amount) }}</td>
+                        </tr>
+                    @empty
+                        <tr><td colspan="4" class="px-4 py-6 text-center text-slate-400">Belum ada retur penjualan parsial.</td></tr>
+                    @endforelse
+                </tbody>
+            </table>
+        </div>
+
+        <div class="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-xs">
+            <div class="border-b border-slate-100 px-4 py-3 text-sm font-bold text-slate-900">Retur Pembelian Parsial (Nota Debit)</div>
+            <table class="min-w-full divide-y divide-slate-100 text-xs">
+                <thead class="bg-slate-50 text-left font-semibold text-slate-600">
+                    <tr><th class="px-4 py-2">No. Retur</th><th class="px-4 py-2">Faktur Asal</th><th class="px-4 py-2">Pemasok</th><th class="px-4 py-2 text-right">Total</th></tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                    @forelse ($purchaseReturns ?? [] as $pr)
+                        <tr>
+                            <td class="px-4 py-2 font-mono font-semibold text-purple-700">{{ $pr->return_number }}</td>
+                            <td class="px-4 py-2 font-mono">{{ $pr->purchaseInvoice?->invoice_number ?? '-' }}</td>
+                            <td class="px-4 py-2">{{ $pr->supplier?->name ?? '-' }}</td>
+                            <td class="px-4 py-2 text-right font-bold">{{ \App\Support\Money::formatRp($pr->total_amount) }}</td>
+                        </tr>
+                    @empty
+                        <tr><td colspan="4" class="px-4 py-6 text-center text-slate-400">Belum ada retur pembelian parsial.</td></tr>
+                    @endforelse
+                </tbody>
+            </table>
+        </div>
+    </div>
 @endsection
